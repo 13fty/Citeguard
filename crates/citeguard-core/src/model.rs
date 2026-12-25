@@ -31,6 +31,18 @@ pub struct ParsedDocument {
     pub plain_refs: Vec<PlainRef>,
 }
 
+impl ParsedDocument {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.citations.is_empty() && self.malformed.is_empty() && self.plain_refs.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_only_plain_refs(&self) -> bool {
+        self.citations.is_empty() && self.malformed.is_empty() && !self.plain_refs.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EvidenceKind {

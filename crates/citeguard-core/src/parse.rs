@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -52,9 +53,7 @@ fn is_closing_fence(trimmed: &str, fence_ch: char, min_len: usize) -> bool {
     count >= min_len && trimmed[count..].trim().is_empty()
 }
 
-/// Scan a single line for `[[...]]` citation blocks, returning byte ranges that were
-/// consumed by citation candidates so plain-ref scanning skips them.
-fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<(usize, usize)> {
+fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<Range<usize>> {
     let bytes = line.as_bytes();
     let mut excluded = Vec::new();
     let mut i = 0;
@@ -66,7 +65,7 @@ fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<(usize, usiz
                 let inner = &line[i + 2..end_close];
                 let raw = &line[start..end_close + 2];
                 if looks_like_citation_candidate(inner) {
-                    excluded.push((start, end_close + 2));
+                    excluded.push(start..end_close + 2);
                     match parse_citation_inner(inner, raw) {
                         Ok(citation) => doc.citations.push(citation),
                         Err(reason) => doc.malformed.push(MalformedCitation {
@@ -80,7 +79,7 @@ fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<(usize, usiz
             } else {
                 let rest = &line[i + 2..];
                 if looks_like_citation_candidate(rest) {
-                    excluded.push((start, line.len()));
+                    excluded.push(start..line.len());
                     doc.malformed.push(MalformedCitation {
                         raw: line[start..].to_string(),
                         reason: "Unterminated citation bracket `[[...]]` or unclosed quote on line"
@@ -227,6 +226,11 @@ fn parse_target_span(target: &str) -> Result<(String, i64, i64), String> {
     Ok((path.to_string(), start_line, end_line))
 }
 
+const PLAIN_REF_RELATIVE_PATH_PATTERN: &str =
+    r"(?P<path>(?:\./)?[A-Za-z0-9_.\-][A-Za-z0-9_.\-/]*?\.[A-Za-z][A-Za-z0-9]{0,7})";
+const PLAIN_REF_COLON_SPAN_PATTERN: &str = r":(?P<c_start>\d+)(?:-(?P<c_end>\d+))?";
+const PLAIN_REF_HASH_SPAN_PATTERN: &str = r"#L(?P<h_start>\d+)(?:-L?(?P<h_end>\d+))?";
+
 fn parse_quoted_excerpt(raw_quote: &str) -> Result<String, String> {
     if !raw_quote.starts_with('"') || !raw_quote.ends_with('"') || raw_quote.len() < 2 {
         return Err(
@@ -235,6 +239,14 @@ fn parse_quoted_excerpt(raw_quote: &str) -> Result<String, String> {
     }
 
     let inner = &raw_quote[1..raw_quote.len() - 1];
+    let out = unescape_only_escaped_double_quotes(inner)?;
+    if out.trim().is_empty() {
+        return Err("Citation quote_excerpt must not be empty".to_string());
+    }
+    Ok(out)
+}
+
+fn unescape_only_escaped_double_quotes(inner: &str) -> Result<String, String> {
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -243,7 +255,6 @@ fn parse_quoted_excerpt(raw_quote: &str) -> Result<String, String> {
                 chars.next();
                 out.push('"');
             } else {
-                // Keep other escape sequences (e.g. `\n`, `\d`, `\s` in source code quotes) verbatim.
                 out.push('\\');
             }
         } else if ch == '"' {
@@ -255,29 +266,20 @@ fn parse_quoted_excerpt(raw_quote: &str) -> Result<String, String> {
             out.push(ch);
         }
     }
-
-    if out.trim().is_empty() {
-        return Err("Citation quote_excerpt must not be empty".to_string());
-    }
-
     Ok(out)
 }
 
 fn plain_ref_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        // Matches `path/to/file.ext:42`, `path/to/file.ext:42-50`, `path/to/file.ext#L42`,
-        // `path/to/file.ext#L42-L50`, and `path/to/file.ext#L42-50`.
-        // Path must begin with `./` or a non-slash segment so URLs like `https://host/a.rs:42`
-        // cannot match starting at `//`.
-        Regex::new(
-            r"(?P<path>(?:\./)?[A-Za-z0-9_.\-][A-Za-z0-9_.\-/]*?\.[A-Za-z][A-Za-z0-9]{0,7})(?::(?P<c_start>\d+)(?:-(?P<c_end>\d+))?|#L(?P<h_start>\d+)(?:-L?(?P<h_end>\d+))?)\b",
-        )
-        .expect("valid plain ref regex")
+        let pattern = format!(
+            r"{PLAIN_REF_RELATIVE_PATH_PATTERN}(?:{PLAIN_REF_COLON_SPAN_PATTERN}|{PLAIN_REF_HASH_SPAN_PATTERN})\b"
+        );
+        Regex::new(&pattern).expect("valid plain ref regex")
     })
 }
 
-fn scan_line_plain_refs(line: &str, excluded: &[(usize, usize)], out: &mut Vec<PlainRef>) {
+fn scan_line_plain_refs(line: &str, excluded: &[Range<usize>], out: &mut Vec<PlainRef>) {
     let re = plain_ref_regex();
     for cap in re.captures_iter(line) {
         let Some(m) = cap.get(0) else {
@@ -285,31 +287,18 @@ fn scan_line_plain_refs(line: &str, excluded: &[(usize, usize)], out: &mut Vec<P
         };
         if excluded
             .iter()
-            .any(|&(s, e)| m.start() >= s && m.end() <= e)
+            .any(|range| m.start() >= range.start && m.end() <= range.end)
         {
             continue;
         }
 
-        // Skip URLs like `https://example.com/a.rs:42` or `file:///...`
         let prefix = &line[..m.start()];
-        if prefix.ends_with("://")
-            || prefix.ends_with("http://")
-            || prefix.ends_with("https://")
-            || prefix.ends_with("file://")
-            || has_url_scheme_before(prefix)
-        {
-            continue;
-        }
-        // Skip paths immediately preceded by `/` (absolute filesystem path) or word chars
-        if let Some(prev) = prefix.chars().next_back()
-            && (prev == '/' || prev.is_ascii_alphanumeric() || prev == '_')
-        {
+        if has_url_scheme_before(prefix) || is_preceded_by_abs_path_or_ident(prefix) {
             continue;
         }
 
         let path = cap.name("path").map(|x| x.as_str()).unwrap_or_default();
-        // Skip domain-like patterns without path separators such as `example.com:8080`
-        if !path.contains('/') && is_common_tld(path) {
+        if is_bare_domain_host(path) {
             continue;
         }
 
@@ -332,6 +321,17 @@ fn scan_line_plain_refs(line: &str, excluded: &[(usize, usize)], out: &mut Vec<P
             raw: m.as_str().to_string(),
         });
     }
+}
+
+fn is_preceded_by_abs_path_or_ident(prefix: &str) -> bool {
+    prefix
+        .chars()
+        .next_back()
+        .is_some_and(|prev| prev == '/' || prev.is_ascii_alphanumeric() || prev == '_')
+}
+
+fn is_bare_domain_host(path: &str) -> bool {
+    !path.contains('/') && is_common_tld(path)
 }
 
 fn has_url_scheme_before(prefix: &str) -> bool {

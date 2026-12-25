@@ -71,42 +71,7 @@ pub fn apply_install(root: &Path, opts: &InstallOptions) -> Result<Vec<String>, 
         Map::new()
     };
 
-    // Strip any prior citeguard entries first so repeated installs are strictly idempotent
-    remove_citeguard_hooks(&mut doc);
-
-    let hooks_obj = doc
-        .entry("hooks".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "`.claude/settings.json` field `hooks` must be a JSON object".to_string())?;
-
-    let post_cmd = format!("{} hook post-read", opts.bin_command);
-    push_hook_entry(
-        hooks_obj,
-        "PostToolUse",
-        json!({
-            "matcher": POST_TOOL_MATCHER,
-            "hooks": [{
-                "type": "command",
-                "command": post_cmd
-            }]
-        }),
-    )?;
-
-    let stop_cmd = match opts.mode {
-        InstallMode::Observe => format!("{} hook stop --observe-only", opts.bin_command),
-        InstallMode::Enforce => format!("{} hook stop --enforce", opts.bin_command),
-    };
-    push_hook_entry(
-        hooks_obj,
-        "Stop",
-        json!({
-            "hooks": [{
-                "type": "command",
-                "command": stop_cmd
-            }]
-        }),
-    )?;
+    upsert_citeguard_hooks(&mut doc, opts)?;
 
     write_json_pretty(&settings_path, &doc)?;
     actions.push(format!(
@@ -167,6 +132,47 @@ fn write_json_pretty(path: &Path, map: &Map<String, Value>) -> Result<(), String
         .map_err(|e| format!("serialize JSON: {e}"))?;
     fs::write(path, format!("{serialized}\n"))
         .map_err(|e| format!("write '{}': {e}", path.display()))
+}
+
+fn upsert_citeguard_hooks(
+    doc: &mut Map<String, Value>,
+    opts: &InstallOptions,
+) -> Result<(), String> {
+    remove_citeguard_hooks(doc);
+
+    let hooks_obj = doc
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "`.claude/settings.json` field `hooks` must be a JSON object".to_string())?;
+
+    let post_cmd = format!("{} hook post-read", opts.bin_command);
+    push_hook_entry(
+        hooks_obj,
+        "PostToolUse",
+        json!({
+            "matcher": POST_TOOL_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": post_cmd
+            }]
+        }),
+    )?;
+
+    let stop_cmd = match opts.mode {
+        InstallMode::Observe => format!("{} hook stop --observe-only", opts.bin_command),
+        InstallMode::Enforce => format!("{} hook stop --enforce", opts.bin_command),
+    };
+    push_hook_entry(
+        hooks_obj,
+        "Stop",
+        json!({
+            "hooks": [{
+                "type": "command",
+                "command": stop_cmd
+            }]
+        }),
+    )
 }
 
 fn push_hook_entry(

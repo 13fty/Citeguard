@@ -95,8 +95,7 @@ fn build_read_record(
         return Ok(None);
     };
 
-    // Files outside the workspace (e.g. ~/.claude/..., /tmp/...) are ignored rather than failing.
-    let Ok((abs_path, rel_posix)) = sandbox.resolve_hook_path(&raw_path) else {
+    let Some((abs_path, rel_posix)) = resolve_in_workspace(sandbox, &raw_path) else {
         return Ok(None);
     };
     if !abs_path.is_file() {
@@ -157,16 +156,16 @@ fn build_grep_records(
         .tool_input
         .as_object()
         .and_then(|m| str_field(m, &["path", "dir"]))
-        .and_then(|raw_dir| sandbox.resolve_hook_path(&raw_dir).ok())
+        .and_then(|raw_dir| resolve_in_workspace(sandbox, &raw_dir))
         .filter(|(abs, _)| abs.is_dir())
         .map(|(abs, _)| abs);
 
     let mut lines_by_rel: BTreeMap<String, (PathBuf, Vec<(i64, i64)>)> = BTreeMap::new();
     for (raw_path, line_no) in hits {
-        let resolved = sandbox.resolve_hook_path(&raw_path).ok().or_else(|| {
+        let resolved = resolve_in_workspace(sandbox, &raw_path).or_else(|| {
             let base = search_dir.as_ref()?;
             let joined = base.join(&raw_path);
-            sandbox.resolve_hook_path(&joined.to_string_lossy()).ok()
+            resolve_in_workspace(sandbox, &joined.to_string_lossy())
         });
         let Some((abs_path, rel_posix)) = resolved else {
             continue;
@@ -217,7 +216,7 @@ fn build_mutate_record(
         .tool_input
         .as_object()
         .and_then(|m| str_field(m, &["file_path", "path", "notebook_path", "target_file"]))?;
-    let (abs_path, rel_posix) = sandbox.resolve_hook_path(&raw_path).ok()?;
+    let (abs_path, rel_posix) = resolve_in_workspace(sandbox, &raw_path)?;
     let sha = fs::read(&abs_path)
         .map(|b| sha256_hex(&b))
         .unwrap_or_default();
@@ -230,6 +229,10 @@ fn build_mutate_record(
         end_line: 1,
         file_sha256: sha,
     })
+}
+
+fn resolve_in_workspace(sandbox: &WorkspaceSandbox, raw_path: &str) -> Option<(PathBuf, String)> {
+    sandbox.resolve_hook_path(raw_path).ok()
 }
 
 pub(crate) fn resolve_project_root(

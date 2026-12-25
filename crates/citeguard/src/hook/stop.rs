@@ -106,7 +106,7 @@ fn process_stop(
     };
 
     let parsed = citeguard_core::parse_markdown(&markdown);
-    if parsed.citations.is_empty() && parsed.malformed.is_empty() && parsed.plain_refs.is_empty() {
+    if parsed.is_empty() {
         return Ok(StopDecision::Allow);
     }
 
@@ -119,21 +119,11 @@ fn process_stop(
     };
     let verdict = CitationVerifier.verify_parsed(&parsed, &loaded.records, &sandbox, policy);
     let codes = collect_violation_codes(&verdict);
+    let total_checked = verdict.total_citations + verdict.malformed_citations;
 
-    // If there are only plain_refs (no `[[...]]` citations or malformed tags), record warnings if any and allow.
-    if verdict.total_citations == 0 && verdict.malformed_citations == 0 {
+    if parsed.has_only_plain_refs() {
         if !codes.is_empty() {
-            let entry = LedgerEntry {
-                ts: Utc::now().to_rfc3339(),
-                session: session_id,
-                source: "stop".to_string(),
-                total: 0,
-                passed: 0,
-                codes,
-                outcome: "warn".to_string(),
-                retry: 0,
-            };
-            let _ = append_ledger_entry(sandbox.root(), &entry);
+            append_stop_ledger(sandbox.root(), session_id, 0, 0, codes, "warn", 0);
         }
         return Ok(StopDecision::Allow);
     }
@@ -146,32 +136,28 @@ fn process_stop(
         } else {
             "pass"
         };
-        let entry = LedgerEntry {
-            ts: Utc::now().to_rfc3339(),
-            session: session_id,
-            source: "stop".to_string(),
-            total: verdict.total_citations + verdict.malformed_citations,
-            passed: verdict.passed_citations,
+        append_stop_ledger(
+            sandbox.root(),
+            session_id,
+            total_checked,
+            verdict.passed_citations,
             codes,
-            outcome: outcome.to_string(),
-            retry: 0,
-        };
-        let _ = append_ledger_entry(sandbox.root(), &entry);
+            outcome,
+            0,
+        );
         return Ok(StopDecision::Allow);
     }
 
     if opts.observe_only {
-        let entry = LedgerEntry {
-            ts: Utc::now().to_rfc3339(),
-            session: session_id,
-            source: "stop".to_string(),
-            total: verdict.total_citations + verdict.malformed_citations,
-            passed: verdict.passed_citations,
+        append_stop_ledger(
+            sandbox.root(),
+            session_id,
+            total_checked,
+            verdict.passed_citations,
             codes,
-            outcome: "warn".to_string(),
-            retry: 0,
-        };
-        let _ = append_ledger_entry(sandbox.root(), &entry);
+            "warn",
+            0,
+        );
         return Ok(StopDecision::Allow);
     }
 
@@ -193,17 +179,15 @@ fn process_stop(
     if current_retries >= opts.max_retries {
         state.consecutive_retries = 0;
         save_retry_state(&state_path, &state);
-        let entry = LedgerEntry {
-            ts: Utc::now().to_rfc3339(),
-            session: session_id,
-            source: "stop".to_string(),
-            total: verdict.total_citations + verdict.malformed_citations,
-            passed: verdict.passed_citations,
+        append_stop_ledger(
+            sandbox.root(),
+            session_id,
+            total_checked,
+            verdict.passed_citations,
             codes,
-            outcome: "release".to_string(),
-            retry: current_retries,
-        };
-        let _ = append_ledger_entry(sandbox.root(), &entry);
+            "release",
+            current_retries,
+        );
         return Ok(StopDecision::Allow);
     }
 
@@ -212,17 +196,15 @@ fn process_stop(
     state.retries_by_turn.insert(human_turn_id, next_retry);
     save_retry_state(&state_path, &state);
 
-    let entry = LedgerEntry {
-        ts: Utc::now().to_rfc3339(),
-        session: session_id,
-        source: "stop".to_string(),
-        total: verdict.total_citations + verdict.malformed_citations,
-        passed: verdict.passed_citations,
+    append_stop_ledger(
+        sandbox.root(),
+        session_id,
+        total_checked,
+        verdict.passed_citations,
         codes,
-        outcome: "block".to_string(),
-        retry: next_retry,
-    };
-    let _ = append_ledger_entry(sandbox.root(), &entry);
+        "block",
+        next_retry,
+    );
 
     let reason = format!(
         "{}\n\n(Attempt {next_retry}/{})",
@@ -230,6 +212,28 @@ fn process_stop(
         opts.max_retries
     );
     Ok(StopDecision::Block { reason })
+}
+
+fn append_stop_ledger(
+    root: &Path,
+    session: String,
+    total: usize,
+    passed: usize,
+    codes: Vec<String>,
+    outcome: &str,
+    retry: u32,
+) {
+    let entry = LedgerEntry {
+        ts: Utc::now().to_rfc3339(),
+        session,
+        source: "stop".to_string(),
+        total,
+        passed,
+        codes,
+        outcome: outcome.to_string(),
+        retry,
+    };
+    let _ = append_ledger_entry(root, &entry);
 }
 
 fn extract_assistant_and_turn(payload: &StopPayload) -> Result<(Option<String>, String), String> {

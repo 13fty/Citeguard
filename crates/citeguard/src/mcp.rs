@@ -1,5 +1,3 @@
-//! Stdio MCP server exposing `verify_citations(markdown)` via the official `rmcp` SDK.
-//!
 //! Because MCP processes do not receive Claude Code's `session_id`, Layer-2 provenance
 //! resolves against the most recently modified `.citeguard/evidence/<session>.jsonl` file
 //! and degrades gracefully to a warning note if no session evidence exists yet.
