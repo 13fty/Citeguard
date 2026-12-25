@@ -3,7 +3,7 @@
 //! Guarantees Citation Integrity:
 //! - Layer 1 (Syntax): valid `[[path#Lstart(-Lend)? | "quote"]]` format & minimum quote length.
 //! - Layer 2 (Provenance): cited span falls inside coalesced read intervals from session evidence
-//!   (warning-only in Phase 1 or when session evidence is absent).
+//!   (warning-only by default or when session evidence is absent).
 //! - Layer 3 (Anchor): sandboxed disk resolution, SHA-256 drift detection, line-range bounds,
 //!   ellipsis-stitching rejection, and Unicode NFC normalized verbatim substring matching.
 //!
@@ -11,11 +11,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 
 use crate::evidence::coalesce_intervals;
 use crate::model::{
-    EvidenceKind, EvidenceRecord, ParsedDocument, ValidationVerdict, ValidationViolation,
-    VerifyPolicy, ViolationCode, ViolationLayer, ViolationSeverity,
+    Citation, EvidenceKind, EvidenceRecord, ParsedDocument, PlainRef, ProvenanceMode,
+    ValidationVerdict, ValidationViolation, VerifyPolicy, ViolationCode, ViolationSeverity,
 };
 use crate::parse::parse_markdown;
 use crate::sandbox::WorkspaceSandbox;
@@ -25,6 +26,488 @@ pub const REPAIR_FEEDBACK_PREFIX: &str = "Citation verification FAILED (citeguar
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CitationVerifier;
+
+struct ReadSpan {
+    sha256: String,
+    start_line: i64,
+    end_line: i64,
+}
+
+struct EvidenceIndex {
+    reads_by_path: HashMap<String, Vec<ReadSpan>>,
+    read_hashes_by_path: HashMap<String, HashSet<String>>,
+    mutated_paths: HashSet<String>,
+}
+
+impl EvidenceIndex {
+    fn from_records(evidence: &[EvidenceRecord]) -> Self {
+        let mut reads_by_path: HashMap<String, Vec<ReadSpan>> = HashMap::new();
+        let mut read_hashes_by_path: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut mutated_paths: HashSet<String> = HashSet::new();
+
+        for ev in evidence {
+            match ev.kind {
+                EvidenceKind::Read => {
+                    reads_by_path
+                        .entry(ev.source_path.clone())
+                        .or_default()
+                        .push(ReadSpan {
+                            sha256: ev.file_sha256.clone(),
+                            start_line: ev.start_line,
+                            end_line: ev.end_line,
+                        });
+                    if !ev.file_sha256.is_empty() {
+                        read_hashes_by_path
+                            .entry(ev.source_path.clone())
+                            .or_default()
+                            .insert(ev.file_sha256.clone());
+                    }
+                }
+                EvidenceKind::Mutate => {
+                    mutated_paths.insert(ev.source_path.clone());
+                }
+            }
+        }
+
+        Self {
+            reads_by_path,
+            read_hashes_by_path,
+            mutated_paths,
+        }
+    }
+
+    fn has_read_evidence(&self) -> bool {
+        !self.reads_by_path.is_empty()
+    }
+
+    fn is_mutated_since_read(&self, canon_rel: &str, current_sha: &str) -> bool {
+        self.read_hashes_by_path
+            .get(canon_rel)
+            .is_some_and(|shas| !shas.is_empty() && !shas.contains(current_sha))
+    }
+
+    fn was_self_mutated(&self, canon_rel: &str) -> bool {
+        self.mutated_paths.contains(canon_rel)
+    }
+
+    fn observed_intervals_for(
+        &self,
+        canon_rel: &str,
+        current_sha: &str,
+        mutated_since_read: bool,
+    ) -> Option<Vec<(i64, i64)>> {
+        let records = self.reads_by_path.get(canon_rel)?;
+        let matching_spans: Vec<(i64, i64)> = if mutated_since_read {
+            records.iter().map(|r| (r.start_line, r.end_line)).collect()
+        } else {
+            records
+                .iter()
+                .filter(|r| r.sha256.is_empty() || r.sha256 == current_sha)
+                .map(|r| (r.start_line, r.end_line))
+                .collect()
+        };
+        Some(coalesce_intervals(&matching_spans))
+    }
+}
+
+struct CachedSourceFile {
+    sha256: String,
+    lines: Vec<String>,
+}
+
+#[derive(Default)]
+struct SourceFileCache {
+    by_canon_rel: HashMap<String, CachedSourceFile>,
+}
+
+impl SourceFileCache {
+    fn get_or_load(&mut self, resolved: &Path, canon_rel: &str) -> Option<&CachedSourceFile> {
+        if !self.by_canon_rel.contains_key(canon_rel) {
+            let raw_bytes = fs::read(resolved).ok()?;
+            let sha256 = sha256_hex(&raw_bytes);
+            let lines = split_lines(&String::from_utf8_lossy(&raw_bytes));
+            self.by_canon_rel
+                .insert(canon_rel.to_string(), CachedSourceFile { sha256, lines });
+        }
+        self.by_canon_rel.get(canon_rel)
+    }
+}
+
+struct LayerFlags {
+    syntax_passed: bool,
+    provenance_passed: bool,
+    anchor_passed: bool,
+}
+
+struct VerifyRun<'a> {
+    sandbox: &'a WorkspaceSandbox,
+    policy: VerifyPolicy,
+    evidence_index: EvidenceIndex,
+    provenance_severity: ViolationSeverity,
+    source_cache: SourceFileCache,
+    flags: LayerFlags,
+    violations: Vec<ValidationViolation>,
+}
+
+impl<'a> VerifyRun<'a> {
+    fn new(
+        parsed: &ParsedDocument,
+        evidence: &[EvidenceRecord],
+        sandbox: &'a WorkspaceSandbox,
+        policy: VerifyPolicy,
+    ) -> Self {
+        let mut violations = Vec::new();
+        for bad in &parsed.malformed {
+            violations.push(ValidationViolation::new(
+                ViolationCode::SyntaxInvalid,
+                ViolationSeverity::Error,
+                None,
+                None,
+                format!("Malformed citation `{}`: {}", bad.raw, bad.reason),
+            ));
+        }
+
+        let evidence_index = EvidenceIndex::from_records(evidence);
+        let has_evidence = evidence_index.has_read_evidence();
+        if !has_evidence && !parsed.citations.is_empty() {
+            violations.push(ValidationViolation::new(
+                ViolationCode::NoEvidenceSession,
+                ViolationSeverity::Warning,
+                None,
+                None,
+                "No session read evidence found; Layer-2 provenance checks degraded to warning.",
+            ));
+        }
+
+        let provenance_severity = match (policy.provenance_mode, has_evidence) {
+            (ProvenanceMode::EnforceWhenEvidencePresent, true) => ViolationSeverity::Error,
+            _ => ViolationSeverity::Warning,
+        };
+
+        Self {
+            sandbox,
+            policy,
+            evidence_index,
+            provenance_severity,
+            source_cache: SourceFileCache::default(),
+            flags: LayerFlags {
+                syntax_passed: parsed.malformed.is_empty(),
+                provenance_passed: true,
+                anchor_passed: true,
+            },
+            violations,
+        }
+    }
+
+    fn verify_citation(&mut self, c_idx: usize, citation: &Citation) -> bool {
+        let Some(norm_quote) = self.validate_citation_syntax(c_idx, citation) else {
+            return false;
+        };
+        let Some(canon_rel) = self.resolve_and_load_source(c_idx, citation) else {
+            return false;
+        };
+
+        let current_sha = self.source_cache.by_canon_rel[&canon_rel].sha256.clone();
+        let mutated_since_read = self
+            .evidence_index
+            .is_mutated_since_read(&canon_rel, &current_sha);
+
+        let provenance_blocked = self.check_citation_provenance(
+            c_idx,
+            citation,
+            &canon_rel,
+            &current_sha,
+            mutated_since_read,
+        );
+        let anchor_ok = self.check_citation_anchor(
+            c_idx,
+            citation,
+            &canon_rel,
+            &norm_quote,
+            mutated_since_read,
+        );
+
+        anchor_ok && !provenance_blocked
+    }
+
+    fn validate_citation_syntax(&mut self, c_idx: usize, citation: &Citation) -> Option<String> {
+        if citation.source_path.trim().is_empty()
+            || citation.start_line < 1
+            || citation.end_line < citation.start_line
+        {
+            self.flags.syntax_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::SyntaxInvalid,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(citation.source_path.clone()),
+                format!(
+                    "Invalid citation line span L{}-L{} for '{}'.",
+                    citation.start_line, citation.end_line, citation.source_path
+                ),
+            ));
+            return None;
+        }
+
+        let norm_quote = normalize_quote(&citation.quote_excerpt);
+        let quote_chars = norm_quote.chars().count();
+        if quote_chars < self.policy.min_normalized_quote_chars {
+            self.flags.syntax_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::QuoteTooShort,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(citation.source_path.clone()),
+                format!(
+                    "Normalized quote_excerpt length ({quote_chars}) must be >= {} characters.",
+                    self.policy.min_normalized_quote_chars
+                ),
+            ));
+            return None;
+        }
+
+        Some(norm_quote)
+    }
+
+    fn resolve_and_load_source(&mut self, c_idx: usize, citation: &Citation) -> Option<String> {
+        let resolved = match self.sandbox.resolve_relative_path(&citation.source_path) {
+            Ok(path) => path,
+            Err(exc) => {
+                self.flags.anchor_passed = false;
+                self.violations.push(ValidationViolation::new(
+                    ViolationCode::SourceFileMissing,
+                    ViolationSeverity::Error,
+                    Some(c_idx),
+                    Some(citation.source_path.clone()),
+                    exc.to_string(),
+                ));
+                return None;
+            }
+        };
+
+        if !resolved.is_file() {
+            self.flags.anchor_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::SourceFileMissing,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(citation.source_path.clone()),
+                format!("Source file '{}' does not exist.", citation.source_path),
+            ));
+            return None;
+        }
+
+        let canon_rel = self
+            .sandbox
+            .to_relative_posix(&resolved)
+            .unwrap_or_else(|_| citation.source_path.clone());
+
+        if self
+            .source_cache
+            .get_or_load(&resolved, &canon_rel)
+            .is_none()
+        {
+            self.flags.anchor_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::SourceFileMissing,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(canon_rel.clone()),
+                format!("Unable to read source file '{canon_rel}'."),
+            ));
+            return None;
+        }
+
+        Some(canon_rel)
+    }
+
+    fn check_citation_provenance(
+        &mut self,
+        c_idx: usize,
+        citation: &Citation,
+        canon_rel: &str,
+        current_sha: &str,
+        mutated_since_read: bool,
+    ) -> bool {
+        if !self.evidence_index.has_read_evidence() {
+            return false;
+        }
+
+        match self
+            .evidence_index
+            .observed_intervals_for(canon_rel, current_sha, mutated_since_read)
+        {
+            None => {
+                let blocked = self.provenance_severity == ViolationSeverity::Error;
+                if blocked {
+                    self.flags.provenance_passed = false;
+                }
+                self.violations.push(ValidationViolation::new(
+                    ViolationCode::UnreadFile,
+                    self.provenance_severity,
+                    Some(c_idx),
+                    Some(canon_rel.to_string()),
+                    format!(
+                        "Cited '{canon_rel}' was never observed via Read/Grep in this session."
+                    ),
+                ));
+                blocked
+            }
+            Some(intervals) => {
+                let covered = intervals
+                    .iter()
+                    .any(|&(s, e)| s <= citation.start_line && citation.end_line <= e);
+                if covered {
+                    return false;
+                }
+                let blocked = self.provenance_severity == ViolationSeverity::Error;
+                if blocked {
+                    self.flags.provenance_passed = false;
+                }
+                self.violations.push(ValidationViolation::new(
+                    ViolationCode::UnreadLineSpan,
+                    self.provenance_severity,
+                    Some(c_idx),
+                    Some(canon_rel.to_string()),
+                    format!(
+                        "Cited span L{}-L{} of '{canon_rel}' is outside observed read intervals {:?}.",
+                        citation.start_line, citation.end_line, intervals
+                    ),
+                ));
+                blocked
+            }
+        }
+    }
+
+    fn check_citation_anchor(
+        &mut self,
+        c_idx: usize,
+        citation: &Citation,
+        canon_rel: &str,
+        norm_quote: &str,
+        mutated_since_read: bool,
+    ) -> bool {
+        if mutated_since_read {
+            self.flags.anchor_passed = false;
+            let self_edit_note = if self.evidence_index.was_self_mutated(canon_rel) {
+                " (edited in this session after read)"
+            } else {
+                ""
+            };
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::SourceFileMutatedSinceRead,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(canon_rel.to_string()),
+                format!(
+                    "File '{canon_rel}' mutated on disk since read{self_edit_note} (SHA-256 mismatch); re-read the file to refresh line anchors."
+                ),
+            ));
+            return false;
+        }
+
+        let lines = &self.source_cache.by_canon_rel[canon_rel].lines;
+        if (citation.end_line as usize) > lines.len() {
+            self.flags.anchor_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::LineRangeOutOfBounds,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(canon_rel.to_string()),
+                format!(
+                    "Cited end_line={} exceeds total lines ({}) in '{canon_rel}'.",
+                    citation.end_line,
+                    lines.len()
+                ),
+            ));
+            return false;
+        }
+
+        let start_idx = (citation.start_line - 1) as usize;
+        let end_idx = citation.end_line as usize;
+        let span_text = lines[start_idx..end_idx].join("\n");
+        let norm_span = normalize_quote(&span_text);
+
+        if (norm_quote.contains("...") && !norm_span.contains("..."))
+            || (norm_quote.contains('\u{2026}') && !norm_span.contains('\u{2026}'))
+        {
+            self.flags.anchor_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::EllipsisStitchingForbidden,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(canon_rel.to_string()),
+                "Non-contiguous ellipsis ('...' or '…') stitching is forbidden; split non-adjacent excerpts into separate citations.",
+            ));
+            return false;
+        }
+
+        if !norm_span.contains(norm_quote) {
+            self.flags.anchor_passed = false;
+            self.violations.push(ValidationViolation::new(
+                ViolationCode::QuoteNotFoundInSpan,
+                ViolationSeverity::Error,
+                Some(c_idx),
+                Some(canon_rel.to_string()),
+                format!(
+                    "quote_excerpt does not match verbatim text in '{canon_rel}' L{}-L{}.",
+                    citation.start_line, citation.end_line
+                ),
+            ));
+            return false;
+        }
+
+        true
+    }
+
+    fn verify_plain_refs(&mut self, plain_refs: &[PlainRef]) -> usize {
+        let mut checked = 0usize;
+        for pref in plain_refs {
+            checked += 1;
+            let resolved = match self.sandbox.resolve_relative_path(&pref.source_path) {
+                Ok(p) if p.is_file() => p,
+                _ => {
+                    self.violations.push(ValidationViolation::new(
+                        ViolationCode::PlainRefFileMissing,
+                        ViolationSeverity::Warning,
+                        None,
+                        Some(pref.source_path.clone()),
+                        format!(
+                            "Plain reference '{}' points to a missing or out-of-workspace file.",
+                            pref.raw
+                        ),
+                    ));
+                    continue;
+                }
+            };
+            let canon_rel = self
+                .sandbox
+                .to_relative_posix(&resolved)
+                .unwrap_or_else(|_| pref.source_path.clone());
+            let Some(source) = self.source_cache.get_or_load(&resolved, &canon_rel) else {
+                continue;
+            };
+            let line_count = source.lines.len();
+
+            if pref.start_line < 1
+                || pref.end_line < pref.start_line
+                || (pref.end_line as usize) > line_count
+            {
+                self.violations.push(ValidationViolation::new(
+                    ViolationCode::PlainRefOutOfBounds,
+                    ViolationSeverity::Warning,
+                    None,
+                    Some(canon_rel),
+                    format!(
+                        "Plain reference '{}' line range L{}-L{} is out of bounds (file has {line_count} lines).",
+                        pref.raw, pref.start_line, pref.end_line
+                    ),
+                ));
+            }
+        }
+        checked
+    }
+}
 
 impl CitationVerifier {
     #[must_use]
@@ -47,371 +530,30 @@ impl CitationVerifier {
         sandbox: &WorkspaceSandbox,
         policy: VerifyPolicy,
     ) -> ValidationVerdict {
-        let mut violations = Vec::new();
-        let mut syntax_ok = parsed.malformed.is_empty();
-        let mut provenance_ok = true;
-        let mut anchor_ok = true;
-
-        for bad in &parsed.malformed {
-            violations.push(ValidationViolation {
-                layer: ViolationLayer::Syntax,
-                severity: ViolationSeverity::Error,
-                code: ViolationCode::SyntaxInvalid,
-                citation_index: None,
-                source_path: None,
-                message: format!("Malformed citation `{}`: {}", bad.raw, bad.reason),
-            });
-        }
-
-        // Precompute Layer-2 read records, recorded file hashes, and session mutations
-        let mut raw_reads_by_path: HashMap<String, Vec<(String, i64, i64)>> = HashMap::new();
-        let mut read_hashes_by_path: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut mutated_paths: HashSet<String> = HashSet::new();
-
-        for ev in evidence {
-            match ev.kind {
-                EvidenceKind::Read => {
-                    raw_reads_by_path
-                        .entry(ev.source_path.clone())
-                        .or_default()
-                        .push((ev.file_sha256.clone(), ev.start_line, ev.end_line));
-                    if !ev.file_sha256.is_empty() {
-                        read_hashes_by_path
-                            .entry(ev.source_path.clone())
-                            .or_default()
-                            .insert(ev.file_sha256.clone());
-                    }
-                }
-                EvidenceKind::Mutate => {
-                    mutated_paths.insert(ev.source_path.clone());
-                }
-            }
-        }
-
-        let has_evidence = !raw_reads_by_path.is_empty();
-
-        if !has_evidence && !parsed.citations.is_empty() {
-            violations.push(ValidationViolation {
-                layer: ViolationLayer::Provenance,
-                severity: ViolationSeverity::Warning,
-                code: ViolationCode::NoEvidenceSession,
-                citation_index: None,
-                source_path: None,
-                message:
-                    "No session read evidence found; Layer-2 provenance checks degraded to warning."
-                        .to_string(),
-            });
-        }
-
-        let provenance_severity = if policy.enforce_provenance && has_evidence {
-            ViolationSeverity::Error
-        } else {
-            ViolationSeverity::Warning
-        };
-
+        let mut run = VerifyRun::new(parsed, evidence, sandbox, policy);
         let mut passed_citations = 0usize;
-
-        // Cache disk reads per canonical relative path during this verification pass
-        let mut disk_cache: HashMap<String, (String, Vec<String>)> = HashMap::new();
-
         for (c_idx, citation) in parsed.citations.iter().enumerate() {
-            let mut citation_has_error = false;
-
-            if citation.source_path.trim().is_empty()
-                || citation.start_line < 1
-                || citation.end_line < citation.start_line
-            {
-                syntax_ok = false;
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Syntax,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::SyntaxInvalid,
-                    citation_index: Some(c_idx),
-                    source_path: Some(citation.source_path.clone()),
-                    message: format!(
-                        "Invalid citation line span L{}-L{} for '{}'.",
-                        citation.start_line, citation.end_line, citation.source_path
-                    ),
-                });
-                continue;
-            }
-
-            let norm_quote = normalize_quote(&citation.quote_excerpt);
-            let quote_chars = norm_quote.chars().count();
-            if quote_chars < policy.min_quote_chars {
-                syntax_ok = false;
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Syntax,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::QuoteTooShort,
-                    citation_index: Some(c_idx),
-                    source_path: Some(citation.source_path.clone()),
-                    message: format!(
-                        "Normalized quote_excerpt length ({quote_chars}) must be >= {} characters.",
-                        policy.min_quote_chars
-                    ),
-                });
-                continue;
-            }
-
-            // Layer 3a: Sandboxed disk path resolution
-            let resolved = match sandbox.resolve_relative_path(&citation.source_path) {
-                Ok(path) => path,
-                Err(exc) => {
-                    anchor_ok = false;
-                    violations.push(ValidationViolation {
-                        layer: ViolationLayer::Anchor,
-                        severity: ViolationSeverity::Error,
-                        code: ViolationCode::SourceFileMissing,
-                        citation_index: Some(c_idx),
-                        source_path: Some(citation.source_path.clone()),
-                        message: exc.to_string(),
-                    });
-                    continue;
-                }
-            };
-
-            if !resolved.is_file() {
-                anchor_ok = false;
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Anchor,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::SourceFileMissing,
-                    citation_index: Some(c_idx),
-                    source_path: Some(citation.source_path.clone()),
-                    message: format!("Source file '{}' does not exist.", citation.source_path),
-                });
-                continue;
-            }
-
-            let canon_rel = sandbox
-                .to_relative_posix(&resolved)
-                .unwrap_or_else(|_| citation.source_path.clone());
-
-            // Layer 3b: Disk read & SHA-256 calculation (cached per canonical path)
-            let (current_sha, lines) = if let Some(cached) = disk_cache.get(&canon_rel) {
-                cached
-            } else {
-                let Ok(raw_bytes) = fs::read(&resolved) else {
-                    anchor_ok = false;
-                    violations.push(ValidationViolation {
-                        layer: ViolationLayer::Anchor,
-                        severity: ViolationSeverity::Error,
-                        code: ViolationCode::SourceFileMissing,
-                        citation_index: Some(c_idx),
-                        source_path: Some(canon_rel.clone()),
-                        message: format!("Unable to read source file '{canon_rel}'."),
-                    });
-                    continue;
-                };
-                let sha = sha256_hex(&raw_bytes);
-                let decoded = String::from_utf8_lossy(&raw_bytes);
-                let split = split_lines(&decoded);
-                disk_cache.entry(canon_rel.clone()).or_insert((sha, split))
-            };
-
-            let file_mutated_since_read = read_hashes_by_path
-                .get(&canon_rel)
-                .is_some_and(|shas| !shas.is_empty() && !shas.contains(current_sha));
-
-            // Layer 2: Coalesced read-interval inclusion (when current SHA is present, only
-            // intervals observed at the current SHA count so pre-edit spans cannot masquerade as fresh)
-            if has_evidence {
-                match raw_reads_by_path.get(&canon_rel) {
-                    None => {
-                        if provenance_severity == ViolationSeverity::Error {
-                            provenance_ok = false;
-                            citation_has_error = true;
-                        }
-                        violations.push(ValidationViolation {
-                            layer: ViolationLayer::Provenance,
-                            severity: provenance_severity,
-                            code: ViolationCode::UnreadFile,
-                            citation_index: Some(c_idx),
-                            source_path: Some(canon_rel.clone()),
-                            message: format!(
-                                "Cited '{canon_rel}' was never observed via Read/Grep in this session."
-                            ),
-                        });
-                    }
-                    Some(records) => {
-                        let matching_spans: Vec<(i64, i64)> = if file_mutated_since_read {
-                            records.iter().map(|&(_, s, e)| (s, e)).collect()
-                        } else {
-                            records
-                                .iter()
-                                .filter(|(sha, _, _)| sha.is_empty() || sha == current_sha)
-                                .map(|&(_, s, e)| (s, e))
-                                .collect()
-                        };
-                        let intervals = coalesce_intervals(&matching_spans);
-                        if !intervals
-                            .iter()
-                            .any(|&(s, e)| s <= citation.start_line && citation.end_line <= e)
-                        {
-                            if provenance_severity == ViolationSeverity::Error {
-                                provenance_ok = false;
-                                citation_has_error = true;
-                            }
-                            violations.push(ValidationViolation {
-                                layer: ViolationLayer::Provenance,
-                                severity: provenance_severity,
-                                code: ViolationCode::UnreadLineSpan,
-                                citation_index: Some(c_idx),
-                                source_path: Some(canon_rel.clone()),
-                                message: format!(
-                                    "Cited span L{}-L{} of '{canon_rel}' is outside observed read intervals {:?}.",
-                                    citation.start_line, citation.end_line, intervals
-                                ),
-                            });
-                        }
-                    }
-                }
-            }
-
-            if file_mutated_since_read {
-                anchor_ok = false;
-                let self_edit_note = if mutated_paths.contains(&canon_rel) {
-                    " (edited in this session after read)"
-                } else {
-                    ""
-                };
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Anchor,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::SourceFileMutatedSinceRead,
-                    citation_index: Some(c_idx),
-                    source_path: Some(canon_rel.clone()),
-                    message: format!(
-                        "File '{canon_rel}' mutated on disk since read{self_edit_note} (SHA-256 mismatch); re-read the file to refresh line anchors."
-                    ),
-                });
-                continue;
-            }
-
-            if (citation.end_line as usize) > lines.len() {
-                anchor_ok = false;
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Anchor,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::LineRangeOutOfBounds,
-                    citation_index: Some(c_idx),
-                    source_path: Some(canon_rel.clone()),
-                    message: format!(
-                        "Cited end_line={} exceeds total lines ({}) in '{canon_rel}'.",
-                        citation.end_line,
-                        lines.len()
-                    ),
-                });
-                continue;
-            }
-
-            let start_idx = (citation.start_line - 1) as usize;
-            let end_idx = citation.end_line as usize;
-            let span_text = lines[start_idx..end_idx].join("\n");
-            let norm_span = normalize_quote(&span_text);
-
-            if (norm_quote.contains("...") && !norm_span.contains("..."))
-                || (norm_quote.contains('\u{2026}') && !norm_span.contains('\u{2026}'))
-            {
-                anchor_ok = false;
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Anchor,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::EllipsisStitchingForbidden,
-                    citation_index: Some(c_idx),
-                    source_path: Some(canon_rel.clone()),
-                    message: "Non-contiguous ellipsis ('...' or '…') stitching is forbidden; split non-adjacent excerpts into separate citations.".to_string(),
-                });
-                continue;
-            }
-
-            if !norm_span.contains(&norm_quote) {
-                anchor_ok = false;
-                violations.push(ValidationViolation {
-                    layer: ViolationLayer::Anchor,
-                    severity: ViolationSeverity::Error,
-                    code: ViolationCode::QuoteNotFoundInSpan,
-                    citation_index: Some(c_idx),
-                    source_path: Some(canon_rel.clone()),
-                    message: format!(
-                        "quote_excerpt does not match verbatim text in '{canon_rel}' L{}-L{}.",
-                        citation.start_line, citation.end_line
-                    ),
-                });
-                continue;
-            }
-
-            if !citation_has_error {
+            if run.verify_citation(c_idx, citation) {
                 passed_citations += 1;
             }
         }
-
-        let mut plain_refs_checked = 0usize;
-        if policy.check_plain_refs {
-            for pref in &parsed.plain_refs {
-                plain_refs_checked += 1;
-                let resolved = match sandbox.resolve_relative_path(&pref.source_path) {
-                    Ok(p) if p.is_file() => p,
-                    _ => {
-                        violations.push(ValidationViolation {
-                            layer: ViolationLayer::Anchor,
-                            severity: ViolationSeverity::Warning,
-                            code: ViolationCode::PlainRefFileMissing,
-                            citation_index: None,
-                            source_path: Some(pref.source_path.clone()),
-                            message: format!(
-                                "Plain reference '{}' points to a missing or out-of-workspace file.",
-                                pref.raw
-                            ),
-                        });
-                        continue;
-                    }
-                };
-                let canon_rel = sandbox
-                    .to_relative_posix(&resolved)
-                    .unwrap_or_else(|_| pref.source_path.clone());
-                let line_count = if let Some((_, cached_lines)) = disk_cache.get(&canon_rel) {
-                    cached_lines.len()
-                } else if let Ok(raw_bytes) = fs::read(&resolved) {
-                    let sha = sha256_hex(&raw_bytes);
-                    let split = split_lines(&String::from_utf8_lossy(&raw_bytes));
-                    let len = split.len();
-                    disk_cache.insert(canon_rel.clone(), (sha, split));
-                    len
-                } else {
-                    continue;
-                };
-
-                if pref.start_line < 1
-                    || pref.end_line < pref.start_line
-                    || (pref.end_line as usize) > line_count
-                {
-                    violations.push(ValidationViolation {
-                        layer: ViolationLayer::Anchor,
-                        severity: ViolationSeverity::Warning,
-                        code: ViolationCode::PlainRefOutOfBounds,
-                        citation_index: None,
-                        source_path: Some(canon_rel),
-                        message: format!(
-                            "Plain reference '{}' line range L{}-L{} is out of bounds (file has {line_count} lines).",
-                            pref.raw, pref.start_line, pref.end_line
-                        ),
-                    });
-                }
-            }
-        }
+        let plain_refs_checked = if policy.warn_on_broken_plain_refs {
+            run.verify_plain_refs(&parsed.plain_refs)
+        } else {
+            0
+        };
+        let has_evidence = run.evidence_index.has_read_evidence();
 
         ValidationVerdict {
             total_citations: parsed.citations.len(),
             passed_citations,
             malformed_citations: parsed.malformed.len(),
             plain_refs_checked,
-            syntax_passed: syntax_ok,
-            provenance_passed: provenance_ok,
-            anchor_passed: anchor_ok,
+            syntax_passed: run.flags.syntax_passed,
+            provenance_passed: run.flags.provenance_passed,
+            anchor_passed: run.flags.anchor_passed,
             has_evidence,
-            violations,
+            violations: run.violations,
         }
     }
 
@@ -583,7 +725,7 @@ mod tests {
         }));
 
         let strict = VerifyPolicy {
-            enforce_provenance: true,
+            provenance_mode: ProvenanceMode::EnforceWhenEvidencePresent,
             ..VerifyPolicy::default()
         };
         let v_strict = CitationVerifier.verify_markdown(md, &evidence, &sandbox, strict);
@@ -609,7 +751,7 @@ mod tests {
         let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
 
         let strict = VerifyPolicy {
-            enforce_provenance: true,
+            provenance_mode: ProvenanceMode::EnforceWhenEvidencePresent,
             ..VerifyPolicy::default()
         };
         let evidence = vec![

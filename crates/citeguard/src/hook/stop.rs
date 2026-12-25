@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use citeguard_core::{
-    CitationVerifier, VerifyPolicy, WorkspaceSandbox, load_session_evidence, sanitize_session_id,
-    session_evidence_path,
+    CitationVerifier, ProvenanceMode, VerifyPolicy, WorkspaceSandbox, load_session_evidence,
+    sanitize_session_id, session_evidence_path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -114,7 +114,7 @@ fn process_stop(
     let loaded = load_session_evidence(&ev_path).map_err(|e| e.to_string())?;
 
     let policy = VerifyPolicy {
-        enforce_provenance: opts.enforce_provenance,
+        provenance_mode: ProvenanceMode::from_enforce_flag(opts.enforce_provenance),
         ..VerifyPolicy::default()
     };
     let verdict = CitationVerifier.verify_parsed(&parsed, &loaded.records, &sandbox, policy);

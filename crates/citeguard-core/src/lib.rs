@@ -15,9 +15,9 @@ pub use evidence::{
     load_session_evidence, sanitize_session_id, session_evidence_path,
 };
 pub use model::{
-    Citation, EvidenceKind, EvidenceRecord, MalformedCitation, ParsedDocument, PlainRef,
-    ValidationVerdict, ValidationViolation, VerifyPolicy, ViolationCode, ViolationLayer,
-    ViolationSeverity,
+    Citation, DEFAULT_MIN_NORMALIZED_QUOTE_CHARS, EvidenceKind, EvidenceRecord, MalformedCitation,
+    ParsedDocument, PlainRef, ProvenanceMode, ValidationVerdict, ValidationViolation, VerifyPolicy,
+    ViolationCode, ViolationLayer, ViolationSeverity,
 };
 pub use parse::parse_markdown;
 pub use sandbox::{CoreError, WorkspaceSandbox};

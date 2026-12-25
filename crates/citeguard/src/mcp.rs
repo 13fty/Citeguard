@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::Utc;
 use citeguard_core::{
-    CitationVerifier, ValidationVerdict, VerifyPolicy, WorkspaceSandbox,
+    CitationVerifier, ProvenanceMode, ValidationVerdict, VerifyPolicy, WorkspaceSandbox,
     find_latest_session_evidence, load_session_evidence,
 };
 use rmcp::{
@@ -73,7 +73,7 @@ pub fn execute_verify_citations(
     };
 
     let policy = VerifyPolicy {
-        enforce_provenance,
+        provenance_mode: ProvenanceMode::from_enforce_flag(enforce_provenance),
         ..VerifyPolicy::default()
     };
     let verdict = CitationVerifier.verify_markdown(markdown, &evidence_records, &sandbox, policy);

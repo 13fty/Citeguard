@@ -90,25 +90,38 @@ impl ViolationSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ViolationCode {
-    // Layer 1: Syntax
     SyntaxInvalid,
     QuoteTooShort,
-    // Layer 2: Provenance
     NoEvidenceSession,
     UnreadFile,
     UnreadLineSpan,
-    // Layer 3: Anchor
     SourceFileMissing,
     SourceFileMutatedSinceRead,
     LineRangeOutOfBounds,
     EllipsisStitchingForbidden,
     QuoteNotFoundInSpan,
-    // Plain reference warnings (no quote)
     PlainRefFileMissing,
     PlainRefOutOfBounds,
 }
 
 impl ViolationCode {
+    #[must_use]
+    pub const fn layer(self) -> ViolationLayer {
+        match self {
+            Self::SyntaxInvalid | Self::QuoteTooShort => ViolationLayer::Syntax,
+            Self::NoEvidenceSession | Self::UnreadFile | Self::UnreadLineSpan => {
+                ViolationLayer::Provenance
+            }
+            Self::SourceFileMissing
+            | Self::SourceFileMutatedSinceRead
+            | Self::LineRangeOutOfBounds
+            | Self::EllipsisStitchingForbidden
+            | Self::QuoteNotFoundInSpan
+            | Self::PlainRefFileMissing
+            | Self::PlainRefOutOfBounds => ViolationLayer::Anchor,
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -140,23 +153,60 @@ pub struct ValidationViolation {
     pub message: String,
 }
 
+impl ValidationViolation {
+    #[must_use]
+    pub fn new(
+        code: ViolationCode,
+        severity: ViolationSeverity,
+        citation_index: Option<usize>,
+        source_path: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            layer: code.layer(),
+            severity,
+            code,
+            citation_index,
+            source_path,
+            message: message.into(),
+        }
+    }
+}
+
+pub const DEFAULT_MIN_NORMALIZED_QUOTE_CHARS: usize = 15;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvenanceMode {
+    #[default]
+    WarnOnly,
+    EnforceWhenEvidencePresent,
+}
+
+impl ProvenanceMode {
+    #[must_use]
+    pub const fn from_enforce_flag(enforce: bool) -> Self {
+        if enforce {
+            Self::EnforceWhenEvidencePresent
+        } else {
+            Self::WarnOnly
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyPolicy {
-    /// When `false` (Phase 1 default), Layer-2 misses produce `Warning` instead of `Error`.
-    /// Even when `true`, missing session evidence degrades gracefully to `Warning`.
-    pub enforce_provenance: bool,
-    /// When `true`, plain `path:line` / `path#Lline` references are checked for existence & bounds (Warning only).
-    pub check_plain_refs: bool,
-    /// Minimum normalized character count for `quote_excerpt` (default: 15).
-    pub min_quote_chars: usize,
+    pub provenance_mode: ProvenanceMode,
+    pub warn_on_broken_plain_refs: bool,
+    pub min_normalized_quote_chars: usize,
 }
 
 impl Default for VerifyPolicy {
     fn default() -> Self {
         Self {
-            enforce_provenance: false,
-            check_plain_refs: true,
-            min_quote_chars: 15,
+            provenance_mode: ProvenanceMode::WarnOnly,
+            warn_on_broken_plain_refs: true,
+            min_normalized_quote_chars: DEFAULT_MIN_NORMALIZED_QUOTE_CHARS,
         }
     }
 }

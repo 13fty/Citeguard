@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use citeguard_core::{
-    CitationVerifier, VerifyPolicy, WorkspaceSandbox, find_latest_session_evidence,
-    load_session_evidence, session_evidence_path,
+    CitationVerifier, DEFAULT_MIN_NORMALIZED_QUOTE_CHARS, ProvenanceMode, VerifyPolicy,
+    WorkspaceSandbox, find_latest_session_evidence, load_session_evidence, session_evidence_path,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -65,7 +65,7 @@ enum Commands {
         #[arg(long)]
         no_plain_refs: bool,
         /// Minimum normalized quote length in characters.
-        #[arg(long, default_value_t = 15)]
+        #[arg(long, default_value_t = DEFAULT_MIN_NORMALIZED_QUOTE_CHARS)]
         min_quote_chars: usize,
         /// Append verification outcome to `.citeguard/decisions.tsv`.
         #[arg(long)]
@@ -233,9 +233,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             };
 
             let policy = VerifyPolicy {
-                enforce_provenance,
-                check_plain_refs: !no_plain_refs,
-                min_quote_chars,
+                provenance_mode: ProvenanceMode::from_enforce_flag(enforce_provenance),
+                warn_on_broken_plain_refs: !no_plain_refs,
+                min_normalized_quote_chars: min_quote_chars,
             };
 
             let verdict =
