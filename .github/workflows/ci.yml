@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  quality-and-chaos-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node.js 22 and build Web console
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Verify Web console TypeScript and Vite build
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Verify reversible SQL migrations (upgrade -> downgrade -> upgrade)
+        run: |
+          cargo run --bin ratm -- migrate upgrade
+          cargo run --bin ratm -- migrate downgrade
+          cargo run --bin ratm -- migrate upgrade
+          rm -f ratm.db ratm.db-wal ratm.db-shm
+
+      - name: Formatting and strict Clippy gate
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit, integration, Track A/B chaos, proptest formal, and architecture gates
+        run: cargo test --workspace
+
+      - name: Control CLI live loopback E2E verification (`ratm doctor --e2e --json`)
+        run: cargo run --bin ratm -- doctor --e2e --json

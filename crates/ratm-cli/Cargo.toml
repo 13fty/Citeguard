@@ -1,0 +1,45 @@
+[package]
+name = "ratm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ratm"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+comfy-table.workspace = true
+owo-colors.workspace = true
+ratm-api.workspace = true
+ratm-domain.workspace = true
+ratm-eval.workspace = true
+ratm-llm.workspace = true
+ratm-reporting.workspace = true
+ratm-runtime.workspace = true
+ratm-storage.workspace = true
+ratm-tools.workspace = true
+ratm-verification.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+cargo_metadata.workspace = true
+chrono.workspace = true
+ratm-watch.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tower.workspace = true

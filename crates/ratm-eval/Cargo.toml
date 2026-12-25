@@ -1,0 +1,22 @@
+[package]
+name = "ratm-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+ratm-domain.workspace = true
+ratm-llm.workspace = true
+ratm-reporting.workspace = true
+ratm-runtime.workspace = true
+ratm-storage.workspace = true
+ratm-tools.workspace = true
+ratm-verification.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

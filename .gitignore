@@ -1,0 +1,32 @@
+# Private personal notes & reflection logs (never committed to public repo)
+.local/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# SQLite databases & WAL files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Rust build artifacts
+/target/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+**/*.rs.bk
+
+# Frontend & exported report artifacts
+node_modules/
+web/node_modules/
+web/dist/
+desktop/node_modules/
+reports/
+
+# OS / IDE metadata
+.DS_Store
+.idea/
+.vscode/

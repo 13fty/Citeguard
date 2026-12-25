@@ -1,0 +1,78 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ratm-domain",
+    "crates/ratm-tools",
+    "crates/ratm-verification",
+    "crates/ratm-storage",
+    "crates/ratm-llm",
+    "crates/ratm-reporting",
+    "crates/ratm-runtime",
+    "crates/ratm-watch",
+    "crates/ratm-api",
+    "crates/ratm-eval",
+    "crates/ratm-cli",
+]
+exclude = [
+    "desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+cargo_metadata = "0.19"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+comfy-table = "7"
+dotenvy = "0.15"
+futures-core = "0.3"
+globset = "0.4"
+hex = "0.4"
+lopdf = "0.34"
+lru = "0.12"
+mime_guess = "2"
+notify = "8"
+owo-colors = "4"
+proptest = "1"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+similar = "2"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-normalization = "0.1"
+
+ratm-domain = { path = "crates/ratm-domain" }
+ratm-tools = { path = "crates/ratm-tools" }
+ratm-verification = { path = "crates/ratm-verification" }
+ratm-storage = { path = "crates/ratm-storage" }
+ratm-llm = { path = "crates/ratm-llm" }
+ratm-reporting = { path = "crates/ratm-reporting" }
+ratm-runtime = { path = "crates/ratm-runtime" }
+ratm-watch = { path = "crates/ratm-watch" }
+ratm-api = { path = "crates/ratm-api" }
+ratm-eval = { path = "crates/ratm-eval" }

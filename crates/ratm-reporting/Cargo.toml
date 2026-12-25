@@ -1,0 +1,19 @@
+[package]
+name = "ratm-reporting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+hex.workspace = true
+ratm-domain.workspace = true
+ratm-storage.workspace = true
+ratm-tools.workspace = true
+ratm-verification.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

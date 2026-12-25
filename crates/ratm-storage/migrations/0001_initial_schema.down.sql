@@ -1,0 +1,10 @@
+DROP INDEX IF EXISTS ix_audit_events_task_cursor;
+DROP TABLE IF EXISTS audit_events;
+DROP TABLE IF EXISTS validation_records;
+DROP TABLE IF EXISTS document_snapshots;
+DROP INDEX IF EXISTS ix_tool_executions_task_status;
+DROP TABLE IF EXISTS tool_executions;
+DROP TABLE IF EXISTS task_steps;
+DROP INDEX IF EXISTS ix_tasks_lease_expiry;
+DROP INDEX IF EXISTS ix_tasks_queue_poll;
+DROP TABLE IF EXISTS tasks;
