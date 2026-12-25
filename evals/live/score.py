@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Aggregate live Claude Code Group A / Group B runs into evals/live/SCORECARD.md."""
 
 from __future__ import annotations
 

@@ -1,5 +1,3 @@
-//! `citeguard` CLI — deterministic 3-layer citation integrity verifier & Claude Code hooks.
-
 mod hook;
 mod install;
 mod ledger;
@@ -282,7 +280,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             HookCommands::PostRead { root } => {
                 let raw = read_all_stdin().unwrap_or_default();
                 let _ = handle_post_read_fail_open(&raw, root.as_deref());
-                // Strictly fail-open: always exit 0 with empty stdout
                 Ok(ExitCode::SUCCESS)
             }
             HookCommands::Stop {

@@ -34,7 +34,6 @@ pub struct VerifyCitationsRequest {
     pub enforce_provenance: Option<bool>,
 }
 
-/// Structured response returned by `verify_citations`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyCitationsResponse {
     pub passed: bool,
@@ -45,7 +44,6 @@ pub struct VerifyCitationsResponse {
     pub repair_feedback: Option<String>,
 }
 
-/// Pure deterministic core behind the MCP `verify_citations` tool (shared with selftest & tests).
 pub fn execute_verify_citations(
     root: &Path,
     markdown: &str,
@@ -116,7 +114,6 @@ pub fn execute_verify_citations(
     })
 }
 
-/// MCP Server implementing `verify_citations` over stdio.
 #[derive(Debug, Clone)]
 pub struct CiteguardMcpServer {
     root: PathBuf,
@@ -137,7 +134,6 @@ impl CiteguardMcpServer {
 
 #[tool_router(router = tool_router)]
 impl CiteguardMcpServer {
-    /// Verify inline `[[path#Lstart(-Lend)? | "verbatim quote"]]` citations in a Markdown report against files on disk and session Read/Grep evidence.
     #[tool(
         name = "verify_citations",
         description = "Deterministically verify all inline [[path#Lstart(-Lend)? | \"quote\"]] citations in Markdown text (zero LLM, millisecond check). Call before sending final code-review or audit reports."
@@ -171,7 +167,6 @@ impl ServerHandler for CiteguardMcpServer {
     }
 }
 
-/// Run the stdio MCP server until the client closes stdin.
 pub fn serve_stdio_blocking(root: PathBuf, default_enforce_provenance: bool) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

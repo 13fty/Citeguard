@@ -1,5 +1,3 @@
-//! Claude Code hook payload parsers and JSONL transcript extraction.
-
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -8,7 +6,6 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Raw Claude Code `PostToolUse` hook payload received on stdin.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PostToolUsePayload {
     #[serde(default)]
@@ -23,7 +20,6 @@ pub struct PostToolUsePayload {
     pub tool_response: Value,
 }
 
-/// Raw Claude Code `Stop` hook payload received on stdin.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StopPayload {
     #[serde(default)]
@@ -38,22 +34,18 @@ pub struct StopPayload {
     pub stop_hook_active: bool,
 }
 
-/// Extracted assistant output and turn key from a Claude Code session transcript.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TranscriptSnapshot {
     pub last_assistant_text: Option<String>,
     pub turn_key: String,
 }
 
-/// Extract the latest assistant text message and the active user turn key from a
-/// Claude Code JSONL transcript file.
 pub fn read_transcript_snapshot(transcript_path: &Path) -> Result<TranscriptSnapshot, String> {
     let raw = fs::read_to_string(transcript_path)
         .map_err(|e| format!("read transcript '{}': {e}", transcript_path.display()))?;
     Ok(parse_transcript_jsonl(&raw))
 }
 
-/// Parse Claude Code JSONL transcript text into the last assistant message text and turn key.
 #[must_use]
 pub fn parse_transcript_jsonl(jsonl: &str) -> TranscriptSnapshot {
     let mut last_assistant: Option<String> = None;
@@ -164,7 +156,6 @@ fn extract_text_from_content(content: &Value) -> String {
     }
 }
 
-/// Extract a string field trying multiple candidate keys.
 #[must_use]
 pub fn str_field(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
     for k in keys {
@@ -178,7 +169,6 @@ pub fn str_field(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<
     None
 }
 
-/// Extract an `i64` field trying multiple candidate keys (accepting JSON integer or numeric string).
 #[must_use]
 pub fn i64_field(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<i64> {
     for k in keys {
@@ -196,16 +186,11 @@ pub fn i64_field(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<
     None
 }
 
-/// Parse Grep `tool_response` into `(raw_path, line_number)` hits.
-/// Supports structured JSON `{matches: [{file, line}]}`, `{content: "path:line:..."}`,
-/// array of text content blocks, or raw ripgrep-style text lines (`path:42:text`,
-/// `path-42-text` including hyphenated filenames, or `42:text` when a single file was searched).
 #[must_use]
 pub fn extract_grep_hits(tool_input: &Value, tool_response: &Value) -> Vec<(String, i64)> {
     let mut hits = Vec::new();
 
     if let Some(obj) = tool_response.as_object() {
-        // Structured `matches` array
         if let Some(arr) = obj.get("matches").and_then(Value::as_array) {
             for item in arr {
                 if let Some(m) = item.as_object()
@@ -221,7 +206,6 @@ pub fn extract_grep_hits(tool_input: &Value, tool_response: &Value) -> Vec<(Stri
             }
         }
 
-        // Claude Code `Grep` content response (`{"mode":"content","content":"..."}` or `{"stdout":"..."}`)
         if let Some(content) = str_field(obj, &["content", "stdout", "output", "text"]) {
             parse_grep_text(&content, tool_input, &mut hits);
             return hits;
@@ -250,11 +234,7 @@ fn grep_colon_re() -> &'static Regex {
 
 fn grep_context_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        // Matches ripgrep context lines (`path-42-text`), allowing hyphens inside directory/file names
-        // by matching the `-<digits>-` separator right after a non-empty path segment.
-        Regex::new(r"^([^\s:]+?)-(\d+)-").expect("valid grep context regex")
-    })
+    RE.get_or_init(|| Regex::new(r"^([^\s:]+?)-(\d+)-").expect("valid grep context regex"))
 }
 
 fn parse_grep_text(text: &str, tool_input: &Value, out: &mut Vec<(String, i64)>) {
@@ -268,7 +248,6 @@ fn parse_grep_text(text: &str, tool_input: &Value, out: &mut Vec<(String, i64)>)
             continue;
         }
 
-        // Case 1: `path:line:content`
         if let Some(cap) = grep_colon_re().captures(line)
             && let (Some(p), Some(n_m)) = (cap.get(1), cap.get(2))
             && !p.as_str().chars().all(|c| c.is_ascii_digit())
@@ -279,7 +258,6 @@ fn parse_grep_text(text: &str, tool_input: &Value, out: &mut Vec<(String, i64)>)
             continue;
         }
 
-        // Case 2: `path-line-content` (grep context lines, supporting hyphenated paths like `citeguard-core/src/lib.rs-11-code`)
         if let Some(cap) = grep_context_re().captures(line)
             && let (Some(p), Some(n_m)) = (cap.get(1), cap.get(2))
             && !p.as_str().chars().all(|c| c.is_ascii_digit())
@@ -290,7 +268,6 @@ fn parse_grep_text(text: &str, tool_input: &Value, out: &mut Vec<(String, i64)>)
             continue;
         }
 
-        // Case 3: single-file search output `42:content` or `42-content`
         if let Some(ref target) = default_target
             && let Some(line_no) = parse_leading_line_number(line)
         {

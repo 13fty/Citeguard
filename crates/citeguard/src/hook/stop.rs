@@ -1,8 +1,3 @@
-//! Stop hook handler: verifies inline citations in the final assistant reply.
-//!
-//! Supports both observe-only mode (Phase 1 baseline measurement) and blocking
-//! enforcement mode (Phase 2) with bounded retries and strict fail-open semantics.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,7 +32,6 @@ impl Default for StopHookOptions {
     }
 }
 
-/// Optional JSON stdout emitted to Claude Code when blocking a Stop event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopDecision {
     Allow,
@@ -45,7 +39,6 @@ pub enum StopDecision {
 }
 
 impl StopDecision {
-    /// Render the exact JSON string expected by Claude Code on stdout (or `None` to allow).
     #[must_use]
     pub fn to_stdout_json(&self) -> Option<String> {
         match self {
@@ -69,8 +62,6 @@ struct RetryState {
     retries_by_turn: BTreeMap<String, u32>,
 }
 
-/// Run `hook stop` fail-open. Any internal error or panic returns `StopDecision::Allow`
-/// after recording `HOOK_INTERNAL_ERROR` in the ledger.
 pub fn handle_stop_fail_open(
     raw_stdin: &str,
     root_override: Option<&Path>,
@@ -109,7 +100,6 @@ fn process_stop(
         payload.session_id.clone()
     };
 
-    // Extract last assistant message (prefer direct payload field, fall back to transcript JSONL)
     let (assistant_text, turn_key) = extract_assistant_and_turn(&payload)?;
     let Some(markdown) = assistant_text else {
         return Ok(StopDecision::Allow);
@@ -170,7 +160,6 @@ fn process_stop(
         return Ok(StopDecision::Allow);
     }
 
-    // Verification failed with blocking errors
     if opts.observe_only {
         let entry = LedgerEntry {
             ts: Utc::now().to_rfc3339(),
@@ -319,7 +308,6 @@ mod tests {
             max_retries: 2,
         };
 
-        // Simulate Claude Code appending a new user frame UUID on each Stop-hook retry
         let t1 = root.join("t1.jsonl");
         let t2 = root.join("t2.jsonl");
         let t3 = root.join("t3.jsonl");

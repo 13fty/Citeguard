@@ -1,6 +1,3 @@
-//! Idempotent installer/uninstaller for Claude Code hooks (`.claude/settings.json`),
-//! MCP configuration (`.mcp.json`), and citation syntax instructions (`CLAUDE.md`).
-
 use std::fs;
 use std::path::Path;
 
@@ -27,9 +24,6 @@ pub struct InstallOptions {
     pub uninstall: bool,
 }
 
-/// Apply or remove citeguard hook configuration in `<root>/.claude/settings.json`,
-/// optional MCP server registration in `<root>/.mcp.json`, and optional syntax
-/// guidance in `<root>/CLAUDE.md`.
 pub fn apply_install(root: &Path, opts: &InstallOptions) -> Result<Vec<String>, String> {
     let mut actions = Vec::new();
     let settings_path = root.join(".claude").join("settings.json");

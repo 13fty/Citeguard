@@ -1,10 +1,7 @@
-//! Path-confined `WorkspaceSandbox` preventing `../` and symlink escapes.
-
 use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-/// Canonical errors produced by `citeguard-core`.
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("{0}")]
@@ -14,7 +11,6 @@ pub enum CoreError {
     Io(String),
 }
 
-/// Confines all file lookups strictly inside a canonicalized project `root`.
 #[derive(Debug, Clone)]
 pub struct WorkspaceSandbox {
     root: PathBuf,

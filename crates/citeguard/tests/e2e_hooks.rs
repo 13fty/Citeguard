@@ -1,11 +1,3 @@
-//! End-to-end integration tests exercising the compiled `citeguard` binary across:
-//! - Claude Code `PostToolUse` (`Read`, `Grep`, `Edit`) and `Stop` hooks (observe & enforce)
-//! - Fail-open guarantees on malformed hook stdin JSON
-//! - Bounded retry cap (`max_retries`) and `decisions.tsv` / `audit` Attention items
-//! - Real stdio MCP JSON-RPC handshake (`initialize` -> `tools/list` -> `tools/call`)
-//! - Offline smoke verification against pinned `evals/corpora/gold_tasks.jsonl`
-//! - `citeguard selftest --json` (`verdict == "VERIFIED"`)
-
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -76,7 +68,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
     let root_str = root.to_string_lossy().to_string();
     let tp_str = transcript_path.to_string_lossy().to_string();
 
-    // 1. Feed PostToolUse Read fixture
     let read_fixture = fs::read_to_string(fixtures_dir().join("post_tool_use_read.json"))
         .unwrap()
         .replace("{{ROOT}}", &root_str)
@@ -87,7 +78,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
     assert_eq!(code, 0);
     assert!(stdout.trim().is_empty());
 
-    // 2. Feed PostToolUse Grep fixture (including hyphenated path + `-line-` context line)
     let grep_content = "src/config-loader.rs:1:pub const FALLBACK_BEARER_TOKEN: &str = \\\"never-ship-static-token\\\";\\nsrc/config-loader.rs-2-pub const TIMEOUT_MS: u64 = 1500;";
     let grep_fixture = fs::read_to_string(fixtures_dir().join("post_tool_use_grep.json"))
         .unwrap()
@@ -99,7 +89,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
     assert_eq!(code, 0);
     assert!(stdout.trim().is_empty());
 
-    // 3. Valid transcript passes Stop hook even with --enforce --enforce-provenance
     let valid_assistant = r#"Signature check is at [[src/service.rs#L1-L2 | \"pub fn verify_request_signature(sig: &str) -> bool { sig.starts_with(\\\"hmac-v1:\\\")\"]] and timeout at [[src/config-loader.rs#L2 | \"pub const TIMEOUT_MS: u64 = 1500;\"]]."#;
     let transcript_ok = fs::read_to_string(fixtures_dir().join("transcript.jsonl"))
         .unwrap()
@@ -128,7 +117,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
         "expected Allow (empty stdout), got: {stdout}"
     );
 
-    // 4. Observe-only mode logs forged quote WITHOUT blocking
     let forged_assistant = r#"Forged [[src/service.rs#L1 | \"pub fn fabricated_signature_check() -> bool\"]] and unread [[src/unread.rs#L1 | \"pub fn unread_internal_fn() -> u32 { 7 }\"]]"#;
     let transcript_bad = fs::read_to_string(fixtures_dir().join("transcript.jsonl"))
         .unwrap()
@@ -145,7 +133,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
         "observe-only must never block, got: {stdout}"
     );
 
-    // 5. Enforce mode blocks up to max-retries=3, then releases on 4th attempt
     for attempt in 1..=3 {
         let (code, stdout, _) = run_bin_with_stdin(
             &[
@@ -210,7 +197,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
     );
     assert_eq!(code, 0);
 
-    // 7. Fail-open on corrupt stdin JSON for BOTH hooks (exit 0, empty stdout, HOOK_INTERNAL_ERROR logged)
     for sub in ["post-read", "stop"] {
         let (code, stdout, _) = run_bin_with_stdin(
             &["hook", sub, "--root", &root_str],
@@ -220,7 +206,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
         assert!(stdout.trim().is_empty(), "hook {sub} must allow on error");
     }
 
-    // 8. `citeguard audit --json` surfaces all 5 deterministic Attention items
     let (code, stdout, stderr) = run_bin_with_stdin(&["audit", "--root", &root_str, "--json"], "");
     assert_eq!(code, 0, "stderr: {stderr}");
     let audit: Value = serde_json::from_str(&stdout).expect("audit JSON");
@@ -279,7 +264,6 @@ fn e2e_mcp_stdio_server_initialize_list_and_verify_citations() {
             .unwrap_or_else(|e| panic!("invalid JSON-RPC '{line}': {e}"))
     };
 
-    // 1. Initialize handshake
     send(json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -294,13 +278,11 @@ fn e2e_mcp_stdio_server_initialize_list_and_verify_citations() {
     assert_eq!(init_resp["id"], 1);
     assert!(init_resp["result"]["capabilities"]["tools"].is_object());
 
-    // 2. Initialized notification
     send(json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized"
     }));
 
-    // 3. List tools
     send(json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -314,7 +296,6 @@ fn e2e_mcp_stdio_server_initialize_list_and_verify_citations() {
         "verify_citations tool not found in {tools:?}"
     );
 
-    // 4. Call verify_citations with valid citation
     send(json!({
         "jsonrpc": "2.0",
         "id": 3,
@@ -337,7 +318,6 @@ fn e2e_mcp_stdio_server_initialize_list_and_verify_citations() {
             .contains("Layer-2 provenance skipped")
     );
 
-    // 5. Call verify_citations with forged citation
     send(json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -364,7 +344,6 @@ fn e2e_mcp_stdio_server_initialize_list_and_verify_citations() {
     let status = child.wait().expect("wait mcp exit");
     assert!(status.success(), "mcp server exited with {status}");
 
-    // Verify ledger recorded `mcp` entries
     let ledger = fs::read_to_string(root.join(".citeguard/decisions.tsv")).unwrap();
     assert!(
         ledger.contains("\tmcp\t"),

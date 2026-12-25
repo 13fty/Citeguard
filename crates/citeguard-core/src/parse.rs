@@ -1,6 +1,3 @@
-//! Markdown parser for inline `[[path#Lstart(-Lend)? | "quote"]]` citations
-//! and plain `path:line` / `path#Lline` references.
-
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -81,7 +78,6 @@ fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<(usize, usiz
                 i = end_close + 2;
                 continue;
             } else {
-                // Unclosed `[[...` that looks like a citation attempt (contains `#L` or `|`)
                 let rest = &line[i + 2..];
                 if looks_like_citation_candidate(rest) {
                     excluded.push((start, line.len()));
@@ -100,8 +96,6 @@ fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<(usize, usiz
     excluded
 }
 
-/// Find the byte index of the closing `]]` starting from `from`, respecting double-quoted
-/// strings with `\"` escapes so `]]` inside a quote does not close the citation prematurely.
 fn find_citation_close(line: &str, from: usize) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = from;
@@ -155,7 +149,6 @@ fn has_hash_digits(s: &str) -> bool {
 }
 
 fn parse_citation_inner(inner: &str, raw: &str) -> Result<Citation, String> {
-    // Split at the first `|` outside quotes (paths & line numbers cannot contain `|`)
     let Some(pipe_idx) = inner.find('|') else {
         return Err(
             "Missing `|` separator; expected `[[path#L<start>(-L<end>)? | \"verbatim quote\"]]`"

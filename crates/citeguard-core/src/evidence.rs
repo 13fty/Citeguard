@@ -1,5 +1,3 @@
-//! Session read-evidence JSONL persistence and interval coalescing.
-
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,7 +6,6 @@ use std::time::SystemTime;
 use crate::model::EvidenceRecord;
 use crate::sandbox::CoreError;
 
-/// Result of reading a session's `.citeguard/evidence/<session>.jsonl` file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadedEvidence {
     pub records: Vec<EvidenceRecord>,
@@ -57,7 +54,6 @@ pub fn sanitize_session_id(session_id: &str) -> String {
     }
 }
 
-/// Canonical path to a session's evidence JSONL under `<root>/.citeguard/evidence/`.
 #[must_use]
 pub fn session_evidence_path(root: &Path, session_id: &str) -> PathBuf {
     let safe = sanitize_session_id(session_id);
@@ -66,7 +62,6 @@ pub fn session_evidence_path(root: &Path, session_id: &str) -> PathBuf {
         .join(format!("{safe}.jsonl"))
 }
 
-/// Append one or more evidence records as newline-delimited JSON.
 pub fn append_evidence(path: &Path, records: &[EvidenceRecord]) -> Result<(), CoreError> {
     if records.is_empty() {
         return Ok(());
@@ -204,7 +199,6 @@ mod tests {
                 let spans: Vec<(i64, i64)> = raw.into_iter().map(|(a, b)| (a.min(b), a.max(b))).collect();
                 let merged = coalesce_intervals(&spans);
 
-                // Strictly ordered and non-adjacent (gap >= 2)
                 for w in merged.windows(2) {
                     prop_assert!(w[0].0 <= w[0].1);
                     prop_assert!(w[1].0 <= w[1].1);

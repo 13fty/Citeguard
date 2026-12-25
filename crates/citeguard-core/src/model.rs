@@ -1,8 +1,5 @@
-//! Core data models for citations, read evidence, policies, and verification verdicts.
-
 use serde::{Deserialize, Serialize};
 
-/// A parsed inline Markdown citation: `[[path#Lstart(-Lend)? | "quote_excerpt"]]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Citation {
     pub source_path: String,
@@ -13,14 +10,12 @@ pub struct Citation {
     pub raw: Option<String>,
 }
 
-/// A malformed `[[...]]` citation attempt captured during Markdown parsing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MalformedCitation {
     pub raw: String,
     pub reason: String,
 }
 
-/// A plain file-and-line reference without a verbatim quote (`path:42`, `path#L42-L50`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlainRef {
     pub source_path: String,
@@ -29,7 +24,6 @@ pub struct PlainRef {
     pub raw: String,
 }
 
-/// Structured result of parsing a Markdown report.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedDocument {
     pub citations: Vec<Citation>,
@@ -37,7 +31,6 @@ pub struct ParsedDocument {
     pub plain_refs: Vec<PlainRef>,
 }
 
-/// Type of tool observation stored in `.citeguard/evidence/<session>.jsonl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EvidenceKind {
@@ -46,7 +39,6 @@ pub enum EvidenceKind {
     Mutate,
 }
 
-/// Single provenance event recorded by a PostToolUse hook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceRecord {
     pub ts: String,
@@ -136,7 +128,6 @@ impl ViolationCode {
     }
 }
 
-/// Structured violation or warning emitted by `CitationVerifier`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationViolation {
     pub layer: ViolationLayer,
@@ -149,7 +140,6 @@ pub struct ValidationViolation {
     pub message: String,
 }
 
-/// Runtime policy knobs for 3-layer verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyPolicy {
     /// When `false` (Phase 1 default), Layer-2 misses produce `Warning` instead of `Error`.
@@ -171,7 +161,6 @@ impl Default for VerifyPolicy {
     }
 }
 
-/// Aggregated outcome of a 3-layer verification run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationVerdict {
     pub total_citations: usize,

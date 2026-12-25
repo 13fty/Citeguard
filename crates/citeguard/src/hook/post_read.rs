@@ -1,8 +1,3 @@
-//! PostToolUse hook handler recording Read/Grep evidence and Edit/Write mutations.
-//!
-//! Strictly fail-open: internal errors or panics are recorded into the ledger as
-//! `HOOK_INTERNAL_ERROR` and exit cleanly without blocking Claude Code.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,9 +15,6 @@ use crate::ledger::{LedgerEntry, append_ledger_entry};
 
 const DEFAULT_READ_LIMIT: i64 = 2000;
 
-/// Run `hook post-read` fail-open over raw JSON input.
-/// Returns `Ok(records_written)` on normal handling, or records `HOOK_INTERNAL_ERROR`
-/// best-effort and still allows the caller to exit 0.
 pub fn handle_post_read_fail_open(raw_stdin: &str, root_override: Option<&Path>) -> usize {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         process_post_read(raw_stdin, root_override)
@@ -119,7 +111,6 @@ fn build_read_record(
         return Ok(None);
     }
 
-    // Prefer exact returned slice metadata from tool_response.file if available.
     let (start_line, end_line) = if let Some(rf) = resp_file
         && let Some(start) = i64_field(rf, &["startLine", "start_line"])
         && let Some(num_lines) = i64_field(rf, &["numLines", "num_lines"])

@@ -1,8 +1,3 @@
-//! End-to-end deterministic self-test (`citeguard selftest --json`).
-//!
-//! Exercises the full `PostToolUse -> evidence -> verify -> Stop hook -> ledger -> audit`
-//! pipeline in an isolated temporary workspace with zero network or LLM calls.
-
 use std::fs;
 
 use citeguard_core::{
@@ -46,7 +41,6 @@ pub fn run_selftest() -> SelftestReport {
     };
     let root = tmp.path();
 
-    // 1. Seed fixture files (including CRLF + UTF-8 BOM)
     let src_dir = root.join("src");
     let _ = fs::create_dir_all(&src_dir);
     let auth_path = src_dir.join("auth.rs");
@@ -62,7 +56,6 @@ pub fn run_selftest() -> SelftestReport {
     let _ = fs::write(&config_path, config_text);
     let _ = fs::write(&unread_path, unread_text);
 
-    // 2. PostToolUse Read + Grep hooks record canonical evidence
     let read_payload = json!({
         "session_id": "selftest-sess",
         "cwd": root.to_string_lossy(),
@@ -100,7 +93,6 @@ pub fn run_selftest() -> SelftestReport {
         ),
     });
 
-    // 3. Valid report passes via Stop hook and appends ledger entry
     let valid_stop = json!({
         "session_id": "selftest-sess",
         "cwd": root.to_string_lossy(),
@@ -152,7 +144,6 @@ pub fn run_selftest() -> SelftestReport {
         ),
     });
 
-    // 5. SHA-256 mutation after read detected after Edit hook
     let _ = fs::write(
         &auth_path,
         "pub fn verify_token(_: &str) -> bool { false }\n",
@@ -202,7 +193,6 @@ pub fn run_selftest() -> SelftestReport {
         },
     });
 
-    // 7. Fail-open on corrupt hook JSON + ledger Attention audit
     let corrupt_post = handle_post_read_fail_open("{not-valid-json", Some(root));
     let corrupt_stop = handle_stop_fail_open("{not-valid-json", Some(root), enforce_opts);
     let audit = compute_audit(root, None).unwrap_or_default();
@@ -236,7 +226,6 @@ pub fn run_selftest() -> SelftestReport {
         ),
     });
 
-    // 8. Install & Uninstall idempotency (`.claude/settings.json`, `.mcp.json`, `CLAUDE.md`)
     let install_opts = InstallOptions {
         mode: InstallMode::Enforce,
         bin_command: "citeguard".to_string(),

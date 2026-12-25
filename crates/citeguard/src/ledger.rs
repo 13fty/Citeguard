@@ -1,5 +1,3 @@
-//! Append-only `decisions.tsv` ledger and zero-token deterministic `Attention` auditor.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -13,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 const LEDGER_HEADER: &str = "ts\tsession\tsource\ttotal\tpassed\tcodes\toutcome\tretry\n";
 
-/// Single row appended to `<root>/.citeguard/decisions.tsv`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerEntry {
     pub ts: String,
@@ -26,7 +23,6 @@ pub struct LedgerEntry {
     pub retry: u32,
 }
 
-/// Deterministic zero-token Attention anomaly code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AttentionCode {
@@ -64,13 +60,11 @@ pub struct AuditReport {
     pub attention_items: Vec<AttentionItem>,
 }
 
-/// Path to `<root>/.citeguard/decisions.tsv`.
 #[must_use]
 pub fn ledger_path(root: &Path) -> PathBuf {
     root.join(".citeguard").join("decisions.tsv")
 }
 
-/// Collect unique sorted violation codes from a `ValidationVerdict`.
 #[must_use]
 pub fn collect_violation_codes(verdict: &ValidationVerdict) -> Vec<String> {
     let mut set = BTreeSet::new();
@@ -80,7 +74,6 @@ pub fn collect_violation_codes(verdict: &ValidationVerdict) -> Vec<String> {
     set.into_iter().collect()
 }
 
-/// Append one row to `<root>/.citeguard/decisions.tsv` (writing header on first creation).
 pub fn append_ledger_entry(root: &Path, entry: &LedgerEntry) -> Result<(), String> {
     let path = ledger_path(root);
     if let Some(parent) = path.parent() {
@@ -122,7 +115,6 @@ pub fn append_ledger_entry(root: &Path, entry: &LedgerEntry) -> Result<(), Strin
     Ok(())
 }
 
-/// Read all valid entries from `<root>/.citeguard/decisions.tsv`.
 pub fn read_ledger_entries(root: &Path) -> Result<Vec<LedgerEntry>, String> {
     let path = ledger_path(root);
     if !path.is_file() {
@@ -159,7 +151,6 @@ pub fn read_ledger_entries(root: &Path) -> Result<Vec<LedgerEntry>, String> {
     Ok(entries)
 }
 
-/// Compute zero-token deterministic Attention audit items from `decisions.tsv` and session evidence.
 pub fn compute_audit(root: &Path, session_filter: Option<&str>) -> Result<AuditReport, String> {
     let all_entries = read_ledger_entries(root)?;
     let filter_safe = session_filter.map(sanitize_session_id);

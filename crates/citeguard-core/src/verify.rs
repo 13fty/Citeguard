@@ -21,12 +21,10 @@ use crate::parse::parse_markdown;
 use crate::sandbox::WorkspaceSandbox;
 use crate::text::{normalize_quote, sha256_hex, split_lines};
 
-/// Deterministic 3-layer verifier shared by CLI, hooks, and MCP.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CitationVerifier;
 
 impl CitationVerifier {
-    /// Parse and verify all citations and plain references inside `markdown`.
     #[must_use]
     pub fn verify_markdown(
         &self,
@@ -39,7 +37,6 @@ impl CitationVerifier {
         self.verify_parsed(&parsed, evidence, sandbox, policy)
     }
 
-    /// Run all 3 verification layers over an already-parsed Markdown document.
     #[must_use]
     pub fn verify_parsed(
         &self,
@@ -53,7 +50,6 @@ impl CitationVerifier {
         let mut provenance_ok = true;
         let mut anchor_ok = true;
 
-        // Layer 1: Malformed `[[...]]` candidates caught during parsing
         for bad in &parsed.malformed {
             violations.push(ValidationViolation {
                 layer: ViolationLayer::Syntax,
@@ -119,7 +115,6 @@ impl CitationVerifier {
         for (c_idx, citation) in parsed.citations.iter().enumerate() {
             let mut citation_has_error = false;
 
-            // Layer 1: Structural & minimum quote length checks
             if citation.source_path.trim().is_empty()
                 || citation.start_line < 1
                 || citation.end_line < citation.start_line
@@ -350,7 +345,6 @@ impl CitationVerifier {
             }
         }
 
-        // Plain references (`path:42`, `path#L42-L50`): existence & line bounds check (Warning only)
         let mut plain_refs_checked = 0usize;
         if policy.check_plain_refs {
             for pref in &parsed.plain_refs {
@@ -419,7 +413,6 @@ impl CitationVerifier {
         }
     }
 
-    /// Format blocking errors (and notable warnings) into actionable feedback for an agent.
     #[must_use]
     pub fn format_repair_feedback(verdict: &ValidationVerdict) -> String {
         let mut lines = vec![
@@ -500,7 +493,6 @@ mod tests {
         let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
         let evidence = vec![mk_evidence("app.py", 1, 2, &sha)];
 
-        // Ellipsis stitching rejected
         let stitched = r#"[[app.py#L1-L2 | "line_one = 'alpha ... beta value here'"]]"#;
         let v = CitationVerifier.verify_markdown(
             stitched,
@@ -514,14 +506,12 @@ mod tests {
             ViolationCode::EllipsisStitchingForbidden
         );
 
-        // Short quote rejected at Layer 1
         let short = r#"[[app.py#L1 | "alpha value"]]"#;
         let v_short =
             CitationVerifier.verify_markdown(short, &evidence, &sandbox, VerifyPolicy::default());
         assert!(!v_short.passed());
         assert_eq!(v_short.violations[0].code, ViolationCode::QuoteTooShort);
 
-        // Out-of-bounds line range rejected
         let oob = r#"[[app.py#L1-L99 | "line_one = 'alpha value here'"]]"#;
         let v_oob =
             CitationVerifier.verify_markdown(oob, &evidence, &sandbox, VerifyPolicy::default());
@@ -533,7 +523,6 @@ mod tests {
                 .any(|x| x.code == ViolationCode::LineRangeOutOfBounds)
         );
 
-        // Mutated disk file rejected (with self-mutation note)
         fs::write(
             &file,
             "line_one = 'MUTATED'\nline_two = 'beta value here'\n",
@@ -578,11 +567,9 @@ mod tests {
         let sha_a = sha256_hex(b"pub fn alpha_function_example() {}\n");
         let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
 
-        // Only `a.rs` was read, report cites `b.rs`
         let evidence = vec![mk_evidence("a.rs", 1, 1, &sha_a)];
         let md = r#"See [[b.rs#L1 | "pub fn beta_function_example() {}"]] and plain b.rs:99."#;
 
-        // Default Phase 1 policy: provenance warns (does not block), plain ref warns
         let v_warn =
             CitationVerifier.verify_markdown(md, &evidence, &sandbox, VerifyPolicy::default());
         assert!(v_warn.passed());
@@ -593,7 +580,6 @@ mod tests {
             v.code == ViolationCode::PlainRefOutOfBounds && v.severity == ViolationSeverity::Warning
         }));
 
-        // Enforced provenance with evidence present: blocks
         let strict = VerifyPolicy {
             enforce_provenance: true,
             ..VerifyPolicy::default()
@@ -604,7 +590,6 @@ mod tests {
             v.code == ViolationCode::UnreadFile && v.severity == ViolationSeverity::Error
         }));
 
-        // Enforced provenance WITHOUT any evidence: degrades to warning
         let v_no_ev = CitationVerifier.verify_markdown(md, &[], &sandbox, strict);
         assert!(v_no_ev.passed());
         assert!(v_no_ev.violations.iter().any(|v| {
@@ -621,7 +606,6 @@ mod tests {
         let sha1 = sha256_hex(v1.as_bytes());
         let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
 
-        // Adjacent reads [1,1] + [2,2] coalesce to [1,2], and literal `...` in source is allowed
         let strict = VerifyPolicy {
             enforce_provenance: true,
             ..VerifyPolicy::default()
@@ -635,8 +619,6 @@ mod tests {
         let v_ok = CitationVerifier.verify_markdown(md_literal, &evidence, &sandbox, strict);
         assert!(v_ok.passed(), "{:?}", v_ok.violations);
 
-        // Mutate file and re-read ONLY line 1 under sha2: citing line 3 (never read under sha2)
-        // or line 2 (only read under stale sha1) must fail strict provenance.
         let v2 = "fn updated_first_line() {}\nfn literal_ellipsis(x: ...) {}\nfn third_line_example() {}\n";
         fs::write(&file, v2).unwrap();
         let sha2 = sha256_hex(v2.as_bytes());

@@ -120,7 +120,6 @@ while IFS= read -r task_line; do
     run_dir="$OUT_DIR/$run_key"
     mkdir -p "$run_dir"
 
-    # Clean runtime .citeguard state & install exact arm configuration
     rm -rf "$repo_dir/.citeguard" "$repo_dir/.claude/settings.json" "$repo_dir/.mcp.json"
     "$CITEGUARD_BIN" install \
       --root "$repo_dir" \
@@ -147,12 +146,10 @@ while IFS= read -r task_line; do
     end_ts="$(python3 -c 'import time; print(f"{time.time():.3f}")')"
     elapsed="$(python3 -c "print(f'{float($end_ts) - float($start_ts):.3f}')")"
 
-    # Archive .citeguard evidence & ledger produced during the run
     if [[ -d "$repo_dir/.citeguard" ]]; then
       cp -R "$repo_dir/.citeguard" "$run_dir/citeguard_state"
     fi
 
-    # Extract final text and session_id from claude JSON output and run deterministic citeguard check
     python3 - "$run_dir/claude_output.json" "$run_dir/final_reply.md" "$run_dir/meta.json" \
       "$task_id" "$repo_id" "$GROUP" "$run_num" "$elapsed" "$claude_rc" <<'PYEOF'
 import json, sys
@@ -204,7 +201,6 @@ PYEOF
     "$CITEGUARD_BIN" "${check_args[@]}" > "$run_dir/verdict.json" 2> "$run_dir/check_stderr.log"
     set -e
 
-    # Restore clean repo state after each run
     "$CITEGUARD_BIN" install --root "$repo_dir" --uninstall --no-claude-md >/dev/null || true
     rm -rf "$repo_dir/.citeguard"
   done

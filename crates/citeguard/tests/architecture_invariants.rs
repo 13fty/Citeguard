@@ -1,12 +1,3 @@
-//! Architecture & Constitution Invariants for `citeguard`.
-//!
-//! Enforces the hard invariants documented in `AGENTS.md`:
-//! 1. Layering isolation: `citeguard-core` MUST NOT depend (directly or transitively)
-//!    on `tokio`, `rmcp`, `reqwest`, `clap`, or any async/network/CLI crate.
-//! 2. Zero LLM calls: no LLM provider endpoints, SDKs, or HTTP clients anywhere in `crates/`.
-//! 3. Line-numbering parity: `citeguard_core::split_lines` matches Claude Code `Read`
-//!    across CRLF, missing trailing newline, and UTF-8 BOM fixtures.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -163,7 +154,6 @@ fn citeguard_core_has_zero_async_network_mcp_or_cli_dependencies() {
         violations.join("\n")
     );
 
-    // Falsification check: synthetic forbidden deps MUST be caught
     let mut poisoned = transitive_names.clone();
     poisoned.insert("tokio".to_string());
     poisoned.insert("rmcp".to_string());
@@ -216,7 +206,6 @@ fn zero_llm_provider_calls_exist_in_crates_sources() {
         violations.join("\n")
     );
 
-    // Falsification check: synthetic LLM endpoint call MUST be caught
     let poisoned = r#"let url = "https://api.openai.com/v1/chat/completions";"#;
     assert!(
         !find_llm_provider_calls(poisoned, "crates/citeguard/src/fake.rs").is_empty(),
