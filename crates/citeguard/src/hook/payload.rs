@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use citeguard_core::REPAIR_FEEDBACK_PREFIX;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -37,7 +38,7 @@ pub struct StopPayload {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TranscriptSnapshot {
     pub last_assistant_text: Option<String>,
-    pub turn_key: String,
+    pub originating_human_turn_id: String,
 }
 
 pub fn read_transcript_snapshot(transcript_path: &Path) -> Result<TranscriptSnapshot, String> {
@@ -84,11 +85,8 @@ pub fn parse_transcript_jsonl(jsonl: &str) -> TranscriptSnapshot {
 
         match role {
             "user" => {
-                // Ignore synthetic tool_result user frames and citeguard stop-hook feedback frames
-                // so retry counters remain anchored to the originating human prompt turn.
                 if let Some(cv) = content_val
-                    && is_human_prompt_content(cv)
-                    && !is_citeguard_hook_feedback(cv)
+                    && is_originating_human_prompt(cv)
                 {
                     user_turn_counter += 1;
                     let uid = obj
@@ -113,8 +111,12 @@ pub fn parse_transcript_jsonl(jsonl: &str) -> TranscriptSnapshot {
 
     TranscriptSnapshot {
         last_assistant_text: last_assistant,
-        turn_key: last_user_turn_id.unwrap_or_else(|| "turn-0".to_string()),
+        originating_human_turn_id: last_user_turn_id.unwrap_or_else(|| "turn-0".to_string()),
     }
+}
+
+fn is_originating_human_prompt(content: &Value) -> bool {
+    is_human_prompt_content(content) && !is_citeguard_hook_feedback(content)
 }
 
 fn is_human_prompt_content(content: &Value) -> bool {
@@ -134,8 +136,7 @@ fn is_human_prompt_content(content: &Value) -> bool {
 }
 
 fn is_citeguard_hook_feedback(content: &Value) -> bool {
-    let text = extract_text_from_content(content);
-    text.contains("Citation verification FAILED (citeguard")
+    extract_text_from_content(content).contains(REPAIR_FEEDBACK_PREFIX)
 }
 
 fn extract_text_from_content(content: &Value) -> String {
@@ -306,7 +307,7 @@ mod tests {
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Final report with [[src/lib.rs#L1 | \"pub fn hello_world_example()\"]]"}]}}
 "#;
         let snap = parse_transcript_jsonl(jsonl);
-        assert_eq!(snap.turn_key, "u-1");
+        assert_eq!(snap.originating_human_turn_id, "u-1");
         assert!(
             snap.last_assistant_text
                 .as_deref()

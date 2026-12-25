@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use citeguard_core::{
     CitationVerifier, VerifyPolicy, ViolationCode, WorkspaceSandbox, load_session_evidence,
@@ -10,7 +11,7 @@ use serde_json::json;
 use crate::hook::post_read::handle_post_read_fail_open;
 use crate::hook::stop::{StopDecision, StopHookOptions, handle_stop_fail_open};
 use crate::install::{InstallMode, InstallOptions, apply_install};
-use crate::ledger::{AttentionCode, compute_audit};
+use crate::ledger::{AttentionCode, compute_audit, read_ledger_entries};
 use crate::mcp::execute_verify_citations;
 
 #[derive(Debug, Serialize)]
@@ -115,34 +116,15 @@ pub fn run_selftest() -> SelftestReport {
         detail: format!("decision={stop_ok:?}"),
     });
 
-    // 4. Forged quote + ellipsis + unread file caught; Stop hook blocks up to cap then releases
-    let bad_stop = json!({
-        "session_id": "selftest-sess",
-        "cwd": root.to_string_lossy(),
-        "last_assistant_message": "Forged [[src/auth.rs#L1-L2 | \"this text does not exist in auth.rs\"]] and unread [[src/unread.rs#L1 | \"pub fn hidden_helper_function() -> i32 { 42 }\"]]",
-        "stop_hook_active": false
-    })
-    .to_string();
     let enforce_opts = StopHookOptions {
         observe_only: false,
         enforce_provenance: false,
         max_retries: 2,
     };
-    let b1 = handle_stop_fail_open(&bad_stop, Some(root), enforce_opts);
-    let b2 = handle_stop_fail_open(&bad_stop, Some(root), enforce_opts);
-    let b3 = handle_stop_fail_open(&bad_stop, Some(root), enforce_opts);
-    checks.push(SelftestCheck {
-        name: "forged_citation_block_and_retry_cap",
-        passed: matches!(b1, StopDecision::Block { .. })
-            && matches!(b2, StopDecision::Block { .. })
-            && b3 == StopDecision::Allow,
-        detail: format!(
-            "attempt1={:?}, attempt2={:?}, attempt3={:?}",
-            matches!(b1, StopDecision::Block { .. }),
-            matches!(b2, StopDecision::Block { .. }),
-            b3 == StopDecision::Allow
-        ),
-    });
+    checks.push(check_forged_citation_block_and_retry_cap(
+        root,
+        enforce_opts,
+    ));
 
     let _ = fs::write(
         &auth_path,
@@ -175,23 +157,7 @@ pub fn run_selftest() -> SelftestReport {
         detail: format!("drift_detected={drift_detected}"),
     });
 
-    // 6. MCP verify_citations resolves latest session evidence & records `source=mcp`
-    let mcp_ok = execute_verify_citations(
-        root,
-        "[[src/config.rs#L1 | \"pub const MAX_RETRIES: u32 = 3;\"]]",
-        true,
-    );
-    let mcp_passed = mcp_ok
-        .as_ref()
-        .is_ok_and(|r| r.passed && r.session_evidence_used.as_deref() == Some("selftest-sess"));
-    checks.push(SelftestCheck {
-        name: "mcp_verify_citations_latest_evidence",
-        passed: mcp_passed,
-        detail: match mcp_ok {
-            Ok(r) => format!("passed={}, session={:?}", r.passed, r.session_evidence_used),
-            Err(e) => format!("error={e}"),
-        },
-    });
+    checks.push(check_mcp_verify_citations(root));
 
     let corrupt_post = handle_post_read_fail_open("{not-valid-json", Some(root));
     let corrupt_stop = handle_stop_fail_open("{not-valid-json", Some(root), enforce_opts);
@@ -266,5 +232,76 @@ pub fn run_selftest() -> SelftestReport {
     SelftestReport {
         verdict: if all_ok { "VERIFIED" } else { "FAILED" },
         checks,
+    }
+}
+
+fn check_forged_citation_block_and_retry_cap(
+    root: &Path,
+    enforce_opts: StopHookOptions,
+) -> SelftestCheck {
+    let bad_stop = json!({
+        "session_id": "selftest-sess",
+        "cwd": root.to_string_lossy(),
+        "last_assistant_message": "Forged [[src/auth.rs#L1-L2 | \"this text does not exist in auth.rs\"]], stitched [[src/auth.rs#L1-L2 | \"pub fn verify_token ... expected-secret-token\"]], and unread [[src/unread.rs#L1 | \"pub fn hidden_helper_function() -> i32 { 42 }\"]]",
+        "stop_hook_active": false
+    })
+    .to_string();
+    let b1 = handle_stop_fail_open(&bad_stop, Some(root), enforce_opts);
+    let b2 = handle_stop_fail_open(&bad_stop, Some(root), enforce_opts);
+    let b3 = handle_stop_fail_open(&bad_stop, Some(root), enforce_opts);
+
+    let has_expected_codes = |decision: &StopDecision| match decision {
+        StopDecision::Block { reason } => {
+            reason.contains(ViolationCode::QuoteNotFoundInSpan.as_str())
+                && reason.contains(ViolationCode::EllipsisStitchingForbidden.as_str())
+        }
+        StopDecision::Allow => false,
+    };
+    let ledger_recorded_unread = read_ledger_entries(root)
+        .unwrap_or_default()
+        .iter()
+        .any(|e| {
+            e.session == "selftest-sess"
+                && e.codes
+                    .iter()
+                    .any(|c| c == ViolationCode::UnreadFile.as_str())
+        });
+
+    let attempt1 = has_expected_codes(&b1);
+    let attempt2 = has_expected_codes(&b2);
+    let attempt3_released = b3 == StopDecision::Allow;
+    SelftestCheck {
+        name: "forged_citation_block_and_retry_cap",
+        passed: attempt1 && attempt2 && attempt3_released && ledger_recorded_unread,
+        detail: format!(
+            "attempt1={attempt1}, attempt2={attempt2}, attempt3={attempt3_released}, unread_logged={ledger_recorded_unread}"
+        ),
+    }
+}
+
+fn check_mcp_verify_citations(root: &Path) -> SelftestCheck {
+    let mcp_ok = execute_verify_citations(
+        root,
+        "[[src/config.rs#L1 | \"pub const MAX_RETRIES: u32 = 3;\"]]",
+        true,
+    );
+    let recorded_mcp_row = read_ledger_entries(root)
+        .unwrap_or_default()
+        .iter()
+        .any(|e| e.session == "selftest-sess" && e.source == "mcp");
+    let mcp_passed = mcp_ok
+        .as_ref()
+        .is_ok_and(|r| r.passed && r.session_evidence_used.as_deref() == Some("selftest-sess"))
+        && recorded_mcp_row;
+    SelftestCheck {
+        name: "mcp_verify_citations_latest_evidence",
+        passed: mcp_passed,
+        detail: match mcp_ok {
+            Ok(r) => format!(
+                "passed={}, session={:?}, mcp_ledger_row={recorded_mcp_row}",
+                r.passed, r.session_evidence_used
+            ),
+            Err(e) => format!("error={e}"),
+        },
     }
 }

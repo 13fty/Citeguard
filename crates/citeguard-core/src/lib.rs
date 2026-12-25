@@ -22,4 +22,4 @@ pub use model::{
 pub use parse::parse_markdown;
 pub use sandbox::{CoreError, WorkspaceSandbox};
 pub use text::{normalize_quote, sha256_hex, split_lines};
-pub use verify::CitationVerifier;
+pub use verify::{CitationVerifier, REPAIR_FEEDBACK_PREFIX};

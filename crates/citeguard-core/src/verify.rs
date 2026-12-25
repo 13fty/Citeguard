@@ -21,6 +21,8 @@ use crate::parse::parse_markdown;
 use crate::sandbox::WorkspaceSandbox;
 use crate::text::{normalize_quote, sha256_hex, split_lines};
 
+pub const REPAIR_FEEDBACK_PREFIX: &str = "Citation verification FAILED (citeguard";
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CitationVerifier;
 
@@ -416,7 +418,7 @@ impl CitationVerifier {
     #[must_use]
     pub fn format_repair_feedback(verdict: &ValidationVerdict) -> String {
         let mut lines = vec![
-            "Citation verification FAILED (citeguard 3-layer deterministic verifier).".to_string(),
+            format!("{REPAIR_FEEDBACK_PREFIX} 3-layer deterministic verifier)."),
             "Re-read the referenced files and fix every ERROR below before responding again:"
                 .to_string(),
         ];

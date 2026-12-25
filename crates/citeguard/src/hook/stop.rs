@@ -100,7 +100,7 @@ fn process_stop(
         payload.session_id.clone()
     };
 
-    let (assistant_text, turn_key) = extract_assistant_and_turn(&payload)?;
+    let (assistant_text, human_turn_id) = extract_assistant_and_turn(&payload)?;
     let Some(markdown) = assistant_text else {
         return Ok(StopDecision::Allow);
     };
@@ -175,12 +175,15 @@ fn process_stop(
         return Ok(StopDecision::Allow);
     }
 
-    // Enforced mode: check & persist bounded per-turn + consecutive retry counter.
-    // Using `stop_hook_active` alongside `turn_key` guarantees retry termination even if
-    // the host appends synthetic user messages during Stop-hook feedback loops.
+    // Using `stop_hook_active` alongside `originating_human_turn_id` guarantees retry termination
+    // even if Claude Code appends synthetic user messages during Stop-hook feedback loops.
     let state_path = retry_state_path(sandbox.root(), &session_id);
     let mut state = load_retry_state(&state_path);
-    let turn_retries = state.retries_by_turn.get(&turn_key).copied().unwrap_or(0);
+    let turn_retries = state
+        .retries_by_turn
+        .get(&human_turn_id)
+        .copied()
+        .unwrap_or(0);
     let current_retries = if payload.stop_hook_active {
         state.consecutive_retries.max(turn_retries)
     } else {
@@ -206,7 +209,7 @@ fn process_stop(
 
     let next_retry = current_retries + 1;
     state.consecutive_retries = next_retry;
-    state.retries_by_turn.insert(turn_key, next_retry);
+    state.retries_by_turn.insert(human_turn_id, next_retry);
     save_retry_state(&state_path, &state);
 
     let entry = LedgerEntry {
@@ -251,11 +254,11 @@ fn extract_assistant_and_turn(payload: &StopPayload) -> Result<(Option<String>, 
             .as_ref()
             .and_then(|s| s.last_assistant_text.clone())
     });
-    let turn_key = snapshot
-        .map(|s| s.turn_key)
+    let human_turn_id = snapshot
+        .map(|s| s.originating_human_turn_id)
         .unwrap_or_else(|| "turn-0".to_string());
 
-    Ok((text, turn_key))
+    Ok((text, human_turn_id))
 }
 
 fn retry_state_path(root: &Path, session_id: &str) -> PathBuf {

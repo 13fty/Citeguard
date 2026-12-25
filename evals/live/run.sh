@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live evaluation runner for citeguard (Group A observe-only baseline vs Group B enforced blocking).
-# Usage:
-#   evals/live/run.sh --group A [--runs 3] [--filter ratm_01] [--max-tasks 20]
-#   evals/live/run.sh --group B [--runs 3] [--filter ratm_01] [--max-tasks 20]
+usage() {
+  cat <<'EOF'
+Live evaluation runner for citeguard (Group A observe-only baseline vs Group B enforced blocking).
+Usage:
+  evals/live/run.sh --group A [--runs 3] [--filter ratm_01] [--max-tasks 20]
+  evals/live/run.sh --group B [--runs 3] [--filter ratm_01] [--max-tasks 20]
+EOF
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -25,7 +29,7 @@ while [[ $# -gt 0 ]]; do
     --filter) FILTER="$2"; shift 2 ;;
     --max-tasks) MAX_TASKS="$2"; shift 2 ;;
     -h|--help)
-      sed -n '3,7p' "$0"
+      usage
       exit 0
       ;;
     *)

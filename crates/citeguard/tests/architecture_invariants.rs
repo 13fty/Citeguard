@@ -88,14 +88,17 @@ fn collect_rs_src_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn citeguard_core_has_zero_async_network_mcp_or_cli_dependencies() {
-    let root = repo_root();
-    let metadata = MetadataCommand::new()
-        .manifest_path(root.join("Cargo.toml"))
+fn workspace_metadata() -> cargo_metadata::Metadata {
+    MetadataCommand::new()
+        .manifest_path(repo_root().join("Cargo.toml"))
         .exec()
-        .expect("cargo metadata with resolve");
+        .expect("cargo metadata with resolve")
+}
 
+fn normal_transitive_dep_names(
+    metadata: &cargo_metadata::Metadata,
+    package_name: &str,
+) -> BTreeSet<String> {
     let resolve = metadata
         .resolve
         .as_ref()
@@ -106,32 +109,20 @@ fn citeguard_core_has_zero_async_network_mcp_or_cli_dependencies() {
         .map(|p| (p.id.clone(), p.name.to_string()))
         .collect();
     let nodes_by_id: BTreeMap<_, _> = resolve.nodes.iter().map(|n| (n.id.clone(), n)).collect();
-
-    // Find citeguard-core normal transitive dependency closure (excluding dev-only deps)
-    let core_pkg = metadata
+    let root_pkg = metadata
         .packages
         .iter()
-        .find(|p| p.name == "citeguard-core")
-        .expect("citeguard-core package");
+        .find(|p| p.name == package_name)
+        .unwrap_or_else(|| panic!("package `{package_name}` not found in workspace metadata"));
 
     let mut visited_ids = BTreeSet::new();
-    let mut queue = VecDeque::new();
+    let mut queue = VecDeque::from([root_pkg.id.clone()]);
     let mut transitive_names = BTreeSet::new();
 
-    if let Some(root_node) = nodes_by_id.get(&core_pkg.id) {
-        for dep in &root_node.deps {
-            let is_normal = dep
-                .dep_kinds
-                .iter()
-                .any(|k| k.kind == cargo_metadata::DependencyKind::Normal);
-            if is_normal && visited_ids.insert(dep.pkg.clone()) {
-                queue.push_back(dep.pkg.clone());
-            }
-        }
-    }
-
     while let Some(id) = queue.pop_front() {
-        if let Some(name) = pkg_names.get(&id) {
+        if id != root_pkg.id
+            && let Some(name) = pkg_names.get(&id)
+        {
             transitive_names.insert(name.clone());
         }
         if let Some(node) = nodes_by_id.get(&id) {
@@ -146,6 +137,29 @@ fn citeguard_core_has_zero_async_network_mcp_or_cli_dependencies() {
             }
         }
     }
+
+    transitive_names
+}
+
+fn check_workspace_forbidden_deps(
+    package_name: &str,
+    direct_and_transitive_deps: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    for forbidden in FORBIDDEN_WORKSPACE_CRATES {
+        if direct_and_transitive_deps.contains(*forbidden) {
+            violations.push(format!(
+                "Forbidden LLM/HTTP crate `{forbidden}` found in `{package_name}`"
+            ));
+        }
+    }
+    violations
+}
+
+#[test]
+fn citeguard_core_has_zero_async_network_mcp_or_cli_dependencies() {
+    let metadata = workspace_metadata();
+    let transitive_names = normal_transitive_dep_names(&metadata, "citeguard-core");
 
     let violations = check_core_forbidden_deps(&transitive_names);
     assert!(
@@ -162,22 +176,33 @@ fn citeguard_core_has_zero_async_network_mcp_or_cli_dependencies() {
         2,
         "Falsification failed: layering check did not catch tokio/rmcp in citeguard-core"
     );
+}
 
-    // Workspace-wide: verify zero HTTP/LLM client crates in normal dependencies
-    for pkg in &metadata.packages {
-        if pkg.name == "citeguard-core" || pkg.name == "citeguard" {
-            for dep in &pkg.dependencies {
-                if dep.kind == cargo_metadata::DependencyKind::Normal {
-                    assert!(
-                        !FORBIDDEN_WORKSPACE_CRATES.contains(&dep.name.as_str()),
-                        "Forbidden LLM/HTTP crate `{}` found in `{}`",
-                        dep.name,
-                        pkg.name
-                    );
-                }
-            }
-        }
+#[test]
+fn workspace_crates_have_zero_forbidden_llm_or_http_dependencies() {
+    let metadata = workspace_metadata();
+    let workspace_pkgs = metadata.workspace_packages();
+    assert!(
+        !workspace_pkgs.is_empty(),
+        "expected workspace packages in Cargo metadata"
+    );
+
+    for pkg in workspace_pkgs {
+        let deps = normal_transitive_dep_names(&metadata, &pkg.name);
+        let violations = check_workspace_forbidden_deps(&pkg.name, &deps);
+        assert!(
+            violations.is_empty(),
+            "Workspace forbidden dependency violations:\n{}",
+            violations.join("\n")
+        );
     }
+
+    let poisoned = BTreeSet::from(["reqwest".to_string(), "openai".to_string()]);
+    assert_eq!(
+        check_workspace_forbidden_deps("citeguard", &poisoned).len(),
+        2,
+        "Falsification failed: workspace check did not catch reqwest/openai"
+    );
 }
 
 #[test]

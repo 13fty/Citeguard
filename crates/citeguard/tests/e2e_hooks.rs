@@ -176,7 +176,6 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
         "4th attempt must release after hitting retry cap, got: {stdout}"
     );
 
-    // 6. Edit mutation + stale citation triggers SELF_MUTATED_AFTER_READ in ledger/audit
     fs::write(
         &service_file,
         "pub fn verify_request_signature(_sig: &str) -> bool { false }\n",
@@ -191,11 +190,22 @@ fn e2e_claude_code_hooks_fail_open_retry_cap_and_audit() {
         run_bin_with_stdin(&["hook", "post-read", "--root", &root_str], &edit_fixture);
     assert_eq!(code, 0);
 
+    let stale_service_assistant = r#"Stale [[src/service.rs#L1 | \"pub fn verify_request_signature(_sig: &str) -> bool { false }\"]]"#;
+    let transcript_stale = fs::read_to_string(fixtures_dir().join("transcript.jsonl"))
+        .unwrap()
+        .replace("{{ASSISTANT_TEXT}}", stale_service_assistant);
+    fs::write(&transcript_path, transcript_stale).unwrap();
+
     let (code, _, _) = run_bin_with_stdin(
         &["hook", "stop", "--root", &root_str, "--observe-only"],
         &stop_fixture,
     );
     assert_eq!(code, 0);
+    let ledger_after_edit = fs::read_to_string(root.join(".citeguard/decisions.tsv")).unwrap();
+    assert!(
+        ledger_after_edit.contains("SOURCE_FILE_MUTATED_SINCE_READ"),
+        "expected SOURCE_FILE_MUTATED_SINCE_READ in ledger: {ledger_after_edit}"
+    );
 
     for sub in ["post-read", "stop"] {
         let (code, stdout, _) = run_bin_with_stdin(
