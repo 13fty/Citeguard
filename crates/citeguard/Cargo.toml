@@ -1,0 +1,29 @@
+[package]
+name = "citeguard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic citation integrity verifier, Claude Code hooks, and MCP server"
+
+[[bin]]
+name = "citeguard"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+citeguard-core.workspace = true
+clap.workspace = true
+regex.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+cargo_metadata.workspace = true

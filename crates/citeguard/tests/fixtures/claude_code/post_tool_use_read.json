@@ -1,0 +1,21 @@
+{
+  "session_id": "cc-fixture-sess-01",
+  "transcript_path": "{{TRANSCRIPT_PATH}}",
+  "cwd": "{{ROOT}}",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "{{FILE_PATH}}",
+    "offset": 1,
+    "limit": 200
+  },
+  "tool_response": {
+    "type": "text",
+    "file": {
+      "filePath": "{{FILE_PATH}}",
+      "startLine": 1,
+      "numLines": 10,
+      "totalLines": 10
+    }
+  }
+}

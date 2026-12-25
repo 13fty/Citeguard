@@ -1,0 +1,5 @@
+# Pinned repositories for live citeguard experiments (20 tasks x 3 runs = 60 runs/arm)
+# Format: repo_id<TAB>language<TAB>source_url_or_ref<TAB>commit_sha
+ratm-v1.1-final	rust	local-git-tag:ratm-v1.1-final	404148d634cc8f4c76be347489d75f237f4fced2
+httpx	python	https://github.com/encode/httpx.git	e347fb5e93b91f7cf63a575f595f33db8d90fe20
+zod	typescript	https://github.com/colinhacks/zod.git	43ef1883df72bf73116cd49c5f9e5be057a6ced1

@@ -1,0 +1,2 @@
+﻿pub const BOM_SAFE: bool = true;
+pub const SECOND_LINE: u32 = 42;

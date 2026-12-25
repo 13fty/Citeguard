@@ -2,11 +2,11 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "citeguard"]
   pull_request:
 
 jobs:
-  quality-and-chaos-gate:
+  quality-and-selftest-gate:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,33 +20,25 @@ jobs:
       - name: Cache Cargo registry and target artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Set up Node.js 22 and build Web console
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: "web/package-lock.json"
-
-      - name: Verify Web console TypeScript and Vite build
+      - name: Zero-LLM static guard
         run: |
-          cd web
-          npm ci
-          npm run build
-
-      - name: Verify reversible SQL migrations (upgrade -> downgrade -> upgrade)
-        run: |
-          cargo run --bin ratm -- migrate upgrade
-          cargo run --bin ratm -- migrate downgrade
-          cargo run --bin ratm -- migrate upgrade
-          rm -f ratm.db ratm.db-wal ratm.db-shm
+          if grep -rnE --include='*.rs' --exclude='architecture_invariants.rs' \
+            'api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|/v1/chat/completions|/v1/messages|reqwest::' \
+            crates/; then
+            echo "ERROR: Forbidden LLM/network reference detected in crates/"
+            exit 1
+          fi
 
       - name: Formatting and strict Clippy gate
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Unit, integration, Track A/B chaos, proptest formal, and architecture gates
+      - name: Unit, proptest, E2E hook/MCP, smoke corpora, and architecture invariants
         run: cargo test --workspace
 
-      - name: Control CLI live loopback E2E verification (`ratm doctor --e2e --json`)
-        run: cargo run --bin ratm -- doctor --e2e --json
+      - name: End-to-end deterministic selftest (`verdict == "VERIFIED"`)
+        run: |
+          out=$(cargo run --quiet --bin citeguard -- selftest --json)
+          echo "$out"
+          echo "$out" | grep -q '"verdict": "VERIFIED"'

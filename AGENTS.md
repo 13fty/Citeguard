@@ -1,28 +1,25 @@
-# AGENTS.md — Reliable Agent Task Manager (`ratm`)
+# AGENTS.md — `citeguard`
 
-Single-agent asynchronous research engine in Rust (Edition 2024) on bundled SQLite (`WAL` + `BEGIN IMMEDIATE`), monotonic `lease_epoch` fencing, W1-W7 two-phase recovery, 3-layer citation integrity, and optional Layer-4 cross-model adversarial critic.
+Deterministic, zero-LLM, millisecond-latency 3-layer citation integrity verifier, Claude Code lifecycle hooks (`PostToolUse` + `Stop`), stdio MCP server (`rmcp`), and zero-token `Attention` ledger built in Rust (Edition 2024, `unsafe_code = "forbid"`).
 
-## Hard Invariants (Enforced by Compiler & CI — Do Not Bypass)
+## Hard Invariants (Enforced by Compiler, Tests & CI — Do Not Bypass)
 
-1. **Layering (`crates/ratm-cli/tests/architecture_invariants.rs` + Cargo DAG)**: `ratm-domain` has zero internal dependencies; `ratm-tools` depends only on `ratm-domain`; `ratm-verification` depends only on `ratm-domain` and `ratm-tools` (never `storage/runtime/api/cli`).
-2. **Fenced Writes**: All `UPDATE tasks` SQL statements MUST live exclusively inside `crates/ratm-storage/src/fence.rs`, and all worker writes MUST flow through `fenced_task_update(..., LeaseFence { ... })`.
-3. **Reversible Migration Parity**: Every SQLite schema change requires paired `.up.sql` and `.down.sql` migrations in `crates/ratm-storage/migrations/` passing `upgrade -> downgrade -> upgrade` roundtrip tests.
-4. **Statechart Sync**: If `state_machine.rs` or `statechart.rs` changes, run `make statechart` to refresh `docs/STATECHART.md`.
-5. **Prove It Works**: Never ship on "compiles" or mock-only claims. Run `make check` and `cargo run --bin ratm -- doctor --e2e --json` (`verdict == "VERIFIED"`).
+1. **Strict Layering (`crates/citeguard/tests/architecture_invariants.rs`)**: `citeguard-core` is a pure synchronous library and MUST NOT depend (directly or transitively) on `tokio`, `rmcp`, `reqwest`, `clap`, or any async/network/CLI crate. Verified via `cargo_metadata`.
+2. **Zero LLM Calls**: No LLM provider endpoints, SDKs, or HTTP client crates (`reqwest`, `openai`, `anthropic`, etc.) may exist anywhere in `crates/`. Enforced by `architecture_invariants.rs` and the CI grep check.
+3. **Fail-Open Hooks**: All hook entrypoints (`citeguard hook post-read`, `citeguard hook stop`) MUST catch internal errors and panics, allow the user session to continue (`exit 0`, empty stdout), and record `HOOK_INTERNAL_ERROR` into `.citeguard/decisions.tsv`. Covered by `tests/e2e_hooks.rs`.
+4. **Claude Code `Read` Line-Number Parity**: `citeguard_core::split_lines` MUST match Claude Code's 1-indexed `Read` numbering across LF, CRLF, missing trailing newline, and UTF-8 BOM inputs. Locked by binary fixtures under `crates/citeguard/tests/fixtures/claude_code/`.
+5. **Prove It Works & Live-Only Benchmarks**: Never ship on "compiles". Run `make check` and `cargo run --bin citeguard -- selftest --json` (`verdict == "VERIFIED"`). Any empirical failure/catch metrics published in `README.md` MUST come strictly from `evals/live/SCORECARD.md` (never offline smoke fixtures).
 
 ## Verification Commands
 
-- Full quality gate: `make check` (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` incl. `proptest` formal & architecture invariants, `web` build)
-- Live loopback E2E proof: `cargo run --bin ratm -- doctor --e2e --json`
-- Chaos & benchmark scorecards: `cargo run --bin ratm -- eval --suite chaos` and `cargo run --bin ratm -- eval --suite benchmark --ablation --critic-ablation --runs 3`
-- Refresh statechart: `make statechart`
+- Full quality gate: `make check` (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, zero-LLM grep gate, `cargo test --workspace`, `citeguard selftest --json`)
+- Deterministic E2E self-test: `cargo run --bin citeguard -- selftest --json`
+- Live evaluation harness: `evals/live/run.sh --group A` (observe-only baseline) and `evals/live/run.sh --group B` (enforced blocking)
 
-## Behavioral Feature Maps (Read On-Demand by Module)
+## Documentation Index
 
-Open only the file matching the subsystem you are editing:
-- [docs/features/README.md](docs/features/README.md) — regression order & module index
-- [docs/features/queue-and-fencing.md](docs/features/queue-and-fencing.md)
-- [docs/features/execution-and-recovery.md](docs/features/execution-and-recovery.md)
-- [docs/features/citation-and-critic.md](docs/features/citation-and-critic.md)
-- [docs/features/api-sse-web.md](docs/features/api-sse-web.md)
-- [docs/features/eval-and-doctor.md](docs/features/eval-and-doctor.md)
+- [docs/DESIGN.md](docs/DESIGN.md) — Core kernel, hooks, MCP, retry cap, ledger & Attention spec
+- [docs/CITATION_SYNTAX.md](docs/CITATION_SYNTAX.md) — Inline `[[path#Lstart-Lend | "quote"]]` & plain-ref rules
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Crate DAG, data flow, and architectural guardrails
+- [docs/EXPERIMENT.md](docs/EXPERIMENT.md) — Two-phase live evaluation protocol and 10%/3% go/no-go gate
+- [docs/DECISIONS.md](docs/DECISIONS.md) — Architectural Decision Records (including ADR-010 pivot from `ratm`)

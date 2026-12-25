@@ -1,9 +1,9 @@
-# Track B Golden Corpora Directory
+# Smoke-Test Corpora Fixtures
 
-Pinned evaluation corpora used by `TrackBBenchmarkRunner` (`Phase 3 - Weeks 9-10`):
+Legacy small code corpora retained from `ratm-v1.1-final` strictly for **deterministic offline smoke tests** (`evals/corpora/gold_tasks.jsonl`, executed by `cargo test --test e2e_hooks`).
 
-1. `corpus_01_mini_service/`: Self-contained ~12-file Python web service + docs with 6 planted defects/contradictions (and 1 prompt-injection trap document).
-2. `corpus_02_mixed_docs_pdf/`: Multi-ADR Markdown specifications + 1 multi-page PDF spec with 5 cross-document parameter mismatches.
-3. `corpus_03_pinned_oss/`: Pinned Git commit snapshot of a small open-source Python module with 5 architectural audit tasks.
+- `corpus_01_mini_service/`: Small Python service files with SQL interpolation and hardcoded token defects.
+- `corpus_02_mixed_docs_pdf/`: Gateway config + Markdown ADR (`SECURITY_GATEWAY_SPEC.pdf` is ignored in v1 because `citeguard` v1 is text/code-only).
+- `corpus_03_pinned_oss/`: Async TTL cache and retry dispatcher Python files.
 
-All gold annotations live in `evals/corpora/gold_tasks.jsonl` and pair with recorded cassettes for zero-cost CI replay.
+> **Note**: Numbers from these offline smoke fixtures are **never** published in `README.md`. All published empirical measurements must come strictly from live Claude Code runs in `evals/live/SCORECARD.md`.

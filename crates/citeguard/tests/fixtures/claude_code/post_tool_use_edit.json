@@ -1,0 +1,15 @@
+{
+  "session_id": "cc-fixture-sess-01",
+  "transcript_path": "{{TRANSCRIPT_PATH}}",
+  "cwd": "{{ROOT}}",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "{{FILE_PATH}}",
+    "old_string": "old",
+    "new_string": "new"
+  },
+  "tool_response": {
+    "filePath": "{{FILE_PATH}}"
+  }
+}

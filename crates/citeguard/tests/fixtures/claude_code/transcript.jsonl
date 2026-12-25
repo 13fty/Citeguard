@@ -1,0 +1,4 @@
+{"type":"user","uuid":"user-turn-100","message":{"role":"user","content":"Audit src/service.rs and src/config-loader.rs with verbatim citations."}}
+{"type":"assistant","uuid":"asst-101","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"src/service.rs","offset":1,"limit":200}}]}}
+{"type":"user","uuid":"user-tool-102","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"1\tpub fn verify_request_signature(sig: &str) -> bool {"}]}}
+{"type":"assistant","uuid":"asst-103","message":{"role":"assistant","content":[{"type":"text","text":"{{ASSISTANT_TEXT}}"}]}}

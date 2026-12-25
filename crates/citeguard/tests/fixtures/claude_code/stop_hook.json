@@ -1,0 +1,7 @@
+{
+  "session_id": "cc-fixture-sess-01",
+  "transcript_path": "{{TRANSCRIPT_PATH}}",
+  "cwd": "{{ROOT}}",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false
+}
