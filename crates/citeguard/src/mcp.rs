@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use chrono::Utc;
 use citeguard_core::{
     CitationVerifier, ProvenanceMode, ValidationVerdict, VerifyPolicy, WorkspaceSandbox,
     find_latest_session_evidence, load_session_evidence,
@@ -20,7 +19,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{LedgerEntry, append_ledger_entry, collect_violation_codes};
+use crate::ledger::{LedgerEntry, append_ledger_entry};
 
 /// Arguments for the MCP `verify_citations` tool.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -89,18 +88,15 @@ pub fn execute_verify_citations(
     } else {
         "pass"
     };
-    let entry = LedgerEntry {
-        ts: Utc::now().to_rfc3339(),
-        session: session_used
+    let entry = LedgerEntry::from_verdict(
+        session_used
             .clone()
             .unwrap_or_else(|| "mcp-no-session".to_string()),
-        source: "mcp".to_string(),
-        total: verdict.total_citations + verdict.malformed_citations,
-        passed: verdict.passed_citations,
-        codes: collect_violation_codes(&verdict),
-        outcome: outcome.to_string(),
-        retry: 0,
-    };
+        "mcp",
+        &verdict,
+        outcome,
+        0,
+    );
     let _ = append_ledger_entry(sandbox.root(), &entry);
 
     Ok(VerifyCitationsResponse {

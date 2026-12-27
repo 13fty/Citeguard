@@ -13,12 +13,13 @@ pub struct LoadedEvidence {
 }
 
 /// Merge overlapping or adjacent 1-based inclusive line intervals (`[10,40] + [35,70] -> [10,70]`).
+/// Ignores inverted spans (`start > end`) so output intervals are always valid, sorted, and disjoint.
 #[must_use]
 pub fn coalesce_intervals(spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    if spans.is_empty() {
+    let mut ordered: Vec<(i64, i64)> = spans.iter().copied().filter(|&(s, e)| s <= e).collect();
+    if ordered.is_empty() {
         return Vec::new();
     }
-    let mut ordered = spans.to_vec();
     ordered.sort_unstable();
     let mut merged = vec![ordered[0]];
     for &(start, end) in &ordered[1..] {
@@ -218,6 +219,67 @@ mod tests {
                     }
                 }
                 prop_assert_eq!(before, after);
+            }
+
+            #[test]
+            fn coalesce_intervals_handles_extreme_i64_bounds_and_inverted_spans(
+                spans in prop::collection::vec((any::<i64>(), any::<i64>()), 0..40)
+            ) {
+                let merged = coalesce_intervals(&spans);
+                for &(s, e) in &merged {
+                    prop_assert!(s <= e);
+                }
+                for w in merged.windows(2) {
+                    prop_assert!(w[0].1 < i64::MAX);
+                    prop_assert!(w[0].1.saturating_add(1) < w[1].0);
+                }
+            }
+
+            #[test]
+            fn sanitize_session_id_is_always_safe_single_path_component(raw in ".*") {
+                let safe = sanitize_session_id(&raw);
+                prop_assert!(!safe.is_empty());
+                prop_assert!(safe.len() <= 128);
+                prop_assert!(!safe.contains(".."));
+                prop_assert!(
+                    safe.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                );
+            }
+
+            #[test]
+            fn load_session_evidence_recovers_all_valid_records_around_corrupt_lines(
+                valid_count in 0usize..8,
+                corrupt_lines in prop::collection::vec("[^{}\n]{1,30}", 0..8)
+            ) {
+                let tmp = tempfile::tempdir().unwrap();
+                let path = session_evidence_path(tmp.path(), "prop-sess");
+                let records: Vec<EvidenceRecord> = (0..valid_count)
+                    .map(|i| EvidenceRecord {
+                        ts: "2026-12-27T00:00:00Z".to_string(),
+                        tool: "Read".to_string(),
+                        kind: EvidenceKind::Read,
+                        source_path: format!("src/f{i}.rs"),
+                        start_line: 1,
+                        end_line: (i as i64) + 1,
+                        file_sha256: format!("sha{i}"),
+                    })
+                    .collect();
+                append_evidence(&path, &records).unwrap();
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                let mut f = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+                let mut expected_corrupt = 0usize;
+                for line in &corrupt_lines {
+                    if !line.trim().is_empty() {
+                        writeln!(f, "{line}").unwrap();
+                        expected_corrupt += 1;
+                    }
+                }
+                let loaded = load_session_evidence(&path).unwrap();
+                prop_assert_eq!(loaded.records, records);
+                prop_assert_eq!(loaded.skipped_corrupt_lines, expected_corrupt);
             }
         }
     }

@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use chrono::Utc;
 use citeguard_core::{
     EvidenceKind, ValidationVerdict, ViolationCode, load_session_evidence, sanitize_session_id,
     session_evidence_path,
@@ -21,6 +22,28 @@ pub struct LedgerEntry {
     pub codes: Vec<String>,
     pub outcome: String,
     pub retry: u32,
+}
+
+impl LedgerEntry {
+    #[must_use]
+    pub fn from_verdict(
+        session: String,
+        source: &str,
+        verdict: &ValidationVerdict,
+        outcome: &str,
+        retry: u32,
+    ) -> Self {
+        Self {
+            ts: Utc::now().to_rfc3339(),
+            session,
+            source: source.to_string(),
+            total: verdict.total_citations + verdict.malformed_citations,
+            passed: verdict.passed_citations,
+            codes: collect_violation_codes(verdict),
+            outcome: outcome.to_string(),
+            retry,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

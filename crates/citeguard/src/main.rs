@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
 use citeguard_core::{
     CitationVerifier, DEFAULT_MIN_NORMALIZED_QUOTE_CHARS, ProvenanceMode, VerifyPolicy,
     WorkspaceSandbox, find_latest_session_evidence, load_session_evidence, session_evidence_path,
@@ -18,10 +17,10 @@ use citeguard_core::{
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::hook::payload::read_transcript_snapshot;
-use crate::hook::post_read::handle_post_read_fail_open;
+use crate::hook::post_read::{handle_post_read_fail_open, resolve_project_root};
 use crate::hook::stop::{StopHookOptions, handle_stop_fail_open};
 use crate::install::{InstallMode, InstallOptions, apply_install};
-use crate::ledger::{LedgerEntry, append_ledger_entry, collect_violation_codes, compute_audit};
+use crate::ledger::{LedgerEntry, append_ledger_entry, compute_audit};
 use crate::mcp::serve_stdio_blocking;
 use crate::selftest::run_selftest;
 
@@ -249,16 +248,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 } else {
                     "pass"
                 };
-                let entry = LedgerEntry {
-                    ts: Utc::now().to_rfc3339(),
-                    session: session_label,
-                    source: "check".to_string(),
-                    total: verdict.total_citations + verdict.malformed_citations,
-                    passed: verdict.passed_citations,
-                    codes: collect_violation_codes(&verdict),
-                    outcome: outcome.to_string(),
-                    retry: 0,
-                };
+                let entry = LedgerEntry::from_verdict(session_label, "check", &verdict, outcome, 0);
                 append_ledger_entry(sandbox.root(), &entry)
                     .map_err(|e| anyhow::anyhow!("append ledger: {e}"))?;
             }
@@ -397,15 +387,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 }
 
 fn resolve_cli_root(root: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(r) = root {
-        return Ok(r);
-    }
-    if let Ok(env_dir) = std::env::var("CLAUDE_PROJECT_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return Ok(PathBuf::from(env_dir));
-    }
-    std::env::current_dir().context("resolve current working directory")
+    resolve_project_root(root.as_deref(), None).map_err(|e| anyhow::anyhow!(e))
 }
 
 fn read_all_stdin() -> Result<String> {

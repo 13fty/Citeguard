@@ -223,4 +223,32 @@ mod tests {
         assert!(sandbox.resolve_relative_path("escape.txt").is_err());
         assert!(sandbox.resolve_hook_path(&link.to_string_lossy()).is_err());
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn resolve_relative_path_never_escapes_workspace_root(
+                segments in prop::collection::vec(
+                    prop_oneof![
+                        Just("..".to_string()),
+                        Just(".".to_string()),
+                        Just("/etc".to_string()),
+                        Just("a\0b".to_string()),
+                        "[a-zA-Z0-9_.-]{1,10}",
+                    ],
+                    0..8
+                )
+            ) {
+                let tmp = tempfile::tempdir().unwrap();
+                let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
+                let candidate = segments.join("/");
+                if let Ok(resolved) = sandbox.resolve_relative_path(&candidate) {
+                    prop_assert!(resolved.starts_with(sandbox.root()));
+                }
+            }
+        }
+    }
 }

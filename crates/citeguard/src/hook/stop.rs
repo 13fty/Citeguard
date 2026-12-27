@@ -15,6 +15,8 @@ use crate::hook::payload::{StopPayload, read_transcript_snapshot};
 use crate::hook::post_read::{record_hook_internal_error, resolve_project_root};
 use crate::ledger::{LedgerEntry, append_ledger_entry, collect_violation_codes};
 
+const SYNTHETIC_TURN_ID: &str = "turn-0";
+
 #[derive(Debug, Clone, Copy)]
 pub struct StopHookOptions {
     pub observe_only: bool,
@@ -118,46 +120,41 @@ fn process_stop(
         ..VerifyPolicy::default()
     };
     let verdict = CitationVerifier.verify_parsed(&parsed, &loaded.records, &sandbox, policy);
-    let codes = collect_violation_codes(&verdict);
-    let total_checked = verdict.total_citations + verdict.malformed_citations;
 
     if parsed.has_only_plain_refs() {
+        let codes = collect_violation_codes(&verdict);
         if !codes.is_empty() {
-            append_stop_ledger(sandbox.root(), session_id, 0, 0, codes, "warn", 0);
+            let entry = LedgerEntry {
+                ts: Utc::now().to_rfc3339(),
+                session: session_id,
+                source: "stop".to_string(),
+                total: 0,
+                passed: 0,
+                codes,
+                outcome: "warn".to_string(),
+                retry: 0,
+            };
+            let _ = append_ledger_entry(sandbox.root(), &entry);
         }
         return Ok(StopDecision::Allow);
     }
 
     if verdict.passed() {
         let state_path = retry_state_path(sandbox.root(), &session_id);
-        reset_consecutive_retries(&state_path);
+        reset_on_pass(&state_path, human_turn_id == SYNTHETIC_TURN_ID);
         let outcome = if verdict.warning_count() > 0 {
             "warn"
         } else {
             "pass"
         };
-        append_stop_ledger(
-            sandbox.root(),
-            session_id,
-            total_checked,
-            verdict.passed_citations,
-            codes,
-            outcome,
-            0,
-        );
+        let entry = LedgerEntry::from_verdict(session_id, "stop", &verdict, outcome, 0);
+        let _ = append_ledger_entry(sandbox.root(), &entry);
         return Ok(StopDecision::Allow);
     }
 
     if opts.observe_only {
-        append_stop_ledger(
-            sandbox.root(),
-            session_id,
-            total_checked,
-            verdict.passed_citations,
-            codes,
-            "warn",
-            0,
-        );
+        let entry = LedgerEntry::from_verdict(session_id, "stop", &verdict, "warn", 0);
+        let _ = append_ledger_entry(sandbox.root(), &entry);
         return Ok(StopDecision::Allow);
     }
 
@@ -179,15 +176,9 @@ fn process_stop(
     if current_retries >= opts.max_retries {
         state.consecutive_retries = 0;
         save_retry_state(&state_path, &state);
-        append_stop_ledger(
-            sandbox.root(),
-            session_id,
-            total_checked,
-            verdict.passed_citations,
-            codes,
-            "release",
-            current_retries,
-        );
+        let entry =
+            LedgerEntry::from_verdict(session_id, "stop", &verdict, "release", current_retries);
+        let _ = append_ledger_entry(sandbox.root(), &entry);
         return Ok(StopDecision::Allow);
     }
 
@@ -196,15 +187,8 @@ fn process_stop(
     state.retries_by_turn.insert(human_turn_id, next_retry);
     save_retry_state(&state_path, &state);
 
-    append_stop_ledger(
-        sandbox.root(),
-        session_id,
-        total_checked,
-        verdict.passed_citations,
-        codes,
-        "block",
-        next_retry,
-    );
+    let entry = LedgerEntry::from_verdict(session_id, "stop", &verdict, "block", next_retry);
+    let _ = append_ledger_entry(sandbox.root(), &entry);
 
     let reason = format!(
         "{}\n\n(Attempt {next_retry}/{})",
@@ -212,28 +196,6 @@ fn process_stop(
         opts.max_retries
     );
     Ok(StopDecision::Block { reason })
-}
-
-fn append_stop_ledger(
-    root: &Path,
-    session: String,
-    total: usize,
-    passed: usize,
-    codes: Vec<String>,
-    outcome: &str,
-    retry: u32,
-) {
-    let entry = LedgerEntry {
-        ts: Utc::now().to_rfc3339(),
-        session,
-        source: "stop".to_string(),
-        total,
-        passed,
-        codes,
-        outcome: outcome.to_string(),
-        retry,
-    };
-    let _ = append_ledger_entry(root, &entry);
 }
 
 fn extract_assistant_and_turn(payload: &StopPayload) -> Result<(Option<String>, String), String> {
@@ -260,7 +222,7 @@ fn extract_assistant_and_turn(payload: &StopPayload) -> Result<(Option<String>, 
     });
     let human_turn_id = snapshot
         .map(|s| s.originating_human_turn_id)
-        .unwrap_or_else(|| "turn-0".to_string());
+        .unwrap_or_else(|| SYNTHETIC_TURN_ID.to_string());
 
     Ok((text, human_turn_id))
 }
@@ -284,17 +246,37 @@ fn save_retry_state(path: &Path, state: &RetryState) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(path, text);
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("state"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        if fs::write(&tmp_path, &text).is_ok() {
+            if fs::rename(&tmp_path, path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+                let _ = fs::write(path, text);
+            }
+        } else {
+            let _ = fs::write(path, text);
+        }
     }
 }
 
-fn reset_consecutive_retries(path: &Path) {
+fn reset_on_pass(path: &Path, reset_synthetic_turn: bool) {
     if !path.is_file() {
         return;
     }
     let mut state = load_retry_state(path);
+    let mut changed = false;
     if state.consecutive_retries != 0 {
         state.consecutive_retries = 0;
+        changed = true;
+    }
+    if reset_synthetic_turn && state.retries_by_turn.remove(SYNTHETIC_TURN_ID).is_some() {
+        changed = true;
+    }
+    if changed {
         save_retry_state(path, &state);
     }
 }
@@ -357,5 +339,114 @@ mod tests {
             handle_stop_fail_open(&mk(&t3, true), Some(root), opts),
             StopDecision::Allow
         );
+    }
+
+    #[test]
+    fn passing_turn_clears_synthetic_turn_retry_cap_when_transcript_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn real_function_name() {}\n").unwrap();
+
+        let opts = StopHookOptions {
+            observe_only: false,
+            enforce_provenance: false,
+            max_retries: 1,
+        };
+        let bad = json!({
+            "session_id": "s-notp",
+            "cwd": root.to_string_lossy(),
+            "last_assistant_message": "Bad [[a.rs#L1 | \"forged text not in a.rs at all\"]]",
+            "stop_hook_active": false
+        })
+        .to_string();
+        let good = json!({
+            "session_id": "s-notp",
+            "cwd": root.to_string_lossy(),
+            "last_assistant_message": "Good [[a.rs#L1 | \"pub fn real_function_name() {}\"]]",
+            "stop_hook_active": false
+        })
+        .to_string();
+
+        assert!(matches!(
+            handle_stop_fail_open(&bad, Some(root), opts),
+            StopDecision::Block { .. }
+        ));
+        assert_eq!(
+            handle_stop_fail_open(&bad, Some(root), opts),
+            StopDecision::Allow
+        );
+        assert_eq!(
+            handle_stop_fail_open(&good, Some(root), opts),
+            StopDecision::Allow
+        );
+        assert!(matches!(
+            handle_stop_fail_open(&bad, Some(root), opts),
+            StopDecision::Block { .. }
+        ));
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(32))]
+
+            #[test]
+            fn consecutive_blocks_never_exceed_max_retries_even_with_changing_uuids(
+                max_retries in 0u32..=5
+            ) {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = tmp.path();
+                fs::write(root.join("a.rs"), "pub fn real_function_name() {}\n").unwrap();
+                let opts = StopHookOptions {
+                    observe_only: false,
+                    enforce_provenance: false,
+                    max_retries,
+                };
+
+                let mut blocks = 0u32;
+                let mut released = false;
+                for i in 0..=(max_retries + 2) {
+                    let tp = root.join(format!("t{i}.jsonl"));
+                    fs::write(
+                        &tp,
+                        format!("{{\"type\":\"user\",\"uuid\":\"u-{i}\",\"message\":{{\"role\":\"user\",\"content\":\"retry {i}\"}}}}\n"),
+                    )
+                    .unwrap();
+                    let payload = json!({
+                        "session_id": "s-bound",
+                        "cwd": root.to_string_lossy(),
+                        "transcript_path": tp.to_string_lossy(),
+                        "last_assistant_message": "Bad [[a.rs#L1 | \"fabricated quote not in file\"]]",
+                        "stop_hook_active": i > 0
+                    })
+                    .to_string();
+                    match handle_stop_fail_open(&payload, Some(root), opts) {
+                        StopDecision::Block { .. } => blocks += 1,
+                        StopDecision::Allow => {
+                            released = true;
+                            break;
+                        }
+                    }
+                }
+                prop_assert!(released);
+                prop_assert_eq!(blocks, max_retries);
+            }
+
+            #[test]
+            fn malformed_stdin_always_fails_open(garbage in "[^{}\n]{0,80}") {
+                let tmp = tempfile::tempdir().unwrap();
+                let opts = StopHookOptions {
+                    observe_only: false,
+                    enforce_provenance: true,
+                    max_retries: 3,
+                };
+                prop_assert_eq!(
+                    handle_stop_fail_open(&garbage, Some(tmp.path()), opts),
+                    StopDecision::Allow
+                );
+            }
+        }
     }
 }
