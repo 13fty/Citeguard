@@ -13,14 +13,17 @@ pub fn parse_markdown(markdown: &str) -> ParsedDocument {
     let mut in_fence: Option<(char, usize)> = None;
 
     for raw_line in markdown.lines() {
+        let leading_spaces = raw_line.bytes().take_while(|&b| b == b' ').count();
         let trimmed = raw_line.trim_start();
         if let Some((fence_ch, fence_len)) = in_fence {
-            if is_closing_fence(trimmed, fence_ch, fence_len) {
+            if leading_spaces <= 3 && is_closing_fence(trimmed, fence_ch, fence_len) {
                 in_fence = None;
             }
             continue;
         }
-        if let Some(fence) = detect_opening_fence(trimmed) {
+        if leading_spaces <= 3
+            && let Some(fence) = detect_opening_fence(trimmed)
+        {
             in_fence = Some(fence);
             continue;
         }
@@ -54,6 +57,9 @@ fn is_closing_fence(trimmed: &str, fence_ch: char, min_len: usize) -> bool {
 }
 
 fn scan_line_citations(line: &str, doc: &mut ParsedDocument) -> Vec<Range<usize>> {
+    if !line.contains("[[") {
+        return Vec::new();
+    }
     let bytes = line.as_bytes();
     let mut excluded = Vec::new();
     let mut i = 0;
@@ -280,6 +286,10 @@ fn plain_ref_regex() -> &'static Regex {
 }
 
 fn scan_line_plain_refs(line: &str, excluded: &[Range<usize>], out: &mut Vec<PlainRef>) {
+    let bytes = line.as_bytes();
+    if !bytes.contains(&b'.') || (!bytes.contains(&b':') && !bytes.contains(&b'#')) {
+        return;
+    }
     let re = plain_ref_regex();
     for cap in re.captures_iter(line) {
         let Some(m) = cap.get(0) else {
@@ -443,6 +453,67 @@ Unclosed: [[src/a.rs#L5 | "unclosed bracket on this line
                     prop_assert!(c.end_line >= c.start_line);
                     prop_assert!(!c.quote_excerpt.trim().is_empty());
                 }
+            }
+
+            #[test]
+            fn citations_round_trip_with_escaped_quotes_pipes_brackets_and_regex_backslashes(
+                seg in "[a-z][a-z0-9_-]{0,8}",
+                ext in "(rs|py|ts|md)",
+                start in 1i64..500,
+                delta in 0i64..50,
+                quote_body in "[A-Za-z0-9 _()=,:;./|\\[\\]\"\\\\]{1,40}"
+            ) {
+                prop_assume!(!quote_body.trim().is_empty());
+                prop_assume!(!quote_body.ends_with('\\'));
+                prop_assume!(!quote_body.contains("\\\""));
+                let end = start + delta;
+                let path = format!("src/{seg}.{ext}");
+                let escaped = quote_body.replace('"', "\\\"");
+                let md = format!("Claim [[{path}#L{start}-L{end} | \"{escaped}\"]] done.");
+                let doc = parse_markdown(&md);
+                prop_assert!(doc.malformed.is_empty(), "malformed: {:?}", doc.malformed);
+                prop_assert_eq!(doc.citations.len(), 1);
+                prop_assert_eq!(&doc.citations[0].source_path, &path);
+                prop_assert_eq!(doc.citations[0].start_line, start);
+                prop_assert_eq!(doc.citations[0].end_line, end);
+                prop_assert_eq!(&doc.citations[0].quote_excerpt, &quote_body);
+            }
+
+            #[test]
+            fn fenced_code_blocks_skip_citations_while_four_space_indented_fence_does_not_swallow(
+                indent in 0usize..=3,
+                fence_char in prop_oneof![Just('`'), Just('~')],
+                fence_len in 3usize..=5,
+                line_no in 1i64..200
+            ) {
+                let prefix = " ".repeat(indent);
+                let fence: String = std::iter::repeat_n(fence_char, fence_len).collect();
+                let fenced_md = format!(
+                    "{prefix}{fence}\n[[src/inside.rs#L{line_no} | \"ignored inside valid fence\"]]\n{prefix}{fence}\n[[src/outside.rs#L{line_no} | \"verified after closing fence\"]]\n"
+                );
+                let doc = parse_markdown(&fenced_md);
+                prop_assert_eq!(doc.citations.len(), 1);
+                prop_assert_eq!(doc.citations[0].source_path.as_str(), "src/outside.rs");
+
+                let indented_four = format!(
+                    "    {fence}\n[[src/after_indented.rs#L{line_no} | \"must not be swallowed by 4-space block\"]]\n"
+                );
+                let doc4 = parse_markdown(&indented_four);
+                prop_assert_eq!(doc4.citations.len(), 1);
+                prop_assert_eq!(doc4.citations[0].source_path.as_str(), "src/after_indented.rs");
+            }
+
+            #[test]
+            fn urls_and_domain_ports_never_emit_plain_refs(
+                host in "[a-z]{2,8}",
+                tld in "(com|org|net|io|dev|ai|edu|gov|local)",
+                port in 1u16..65535
+            ) {
+                let md = format!(
+                    "See https://{host}.{tld}/path/file.rs:{port} and {host}.{tld}:{port} today."
+                );
+                let doc = parse_markdown(&md);
+                prop_assert!(doc.plain_refs.is_empty(), "unexpected plain_refs: {:?}", doc.plain_refs);
             }
         }
     }

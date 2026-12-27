@@ -246,6 +246,7 @@ dependencies = [
  "chrono",
  "citeguard-core",
  "clap",
+ "proptest",
  "regex",
  "rmcp",
  "schemars",

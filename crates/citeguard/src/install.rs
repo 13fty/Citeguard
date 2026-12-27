@@ -32,7 +32,7 @@ pub fn apply_install(root: &Path, opts: &InstallOptions) -> Result<Vec<String>, 
     if opts.uninstall {
         if settings_path.is_file() {
             let mut doc = read_json_object(&settings_path)?;
-            remove_citeguard_hooks(&mut doc);
+            remove_citeguard_hooks(&mut doc, &opts.bin_command);
             write_json_pretty(&settings_path, &doc)?;
             actions.push(format!(
                 "Removed citeguard hooks from {}",
@@ -138,7 +138,7 @@ fn upsert_citeguard_hooks(
     doc: &mut Map<String, Value>,
     opts: &InstallOptions,
 ) -> Result<(), String> {
-    remove_citeguard_hooks(doc);
+    remove_citeguard_hooks(doc, &opts.bin_command);
 
     let hooks_obj = doc
         .entry("hooks".to_string())
@@ -189,13 +189,13 @@ fn push_hook_entry(
     Ok(())
 }
 
-fn remove_citeguard_hooks(doc: &mut Map<String, Value>) {
+fn remove_citeguard_hooks(doc: &mut Map<String, Value>, bin_command: &str) {
     let Some(hooks_obj) = doc.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
     for event in ["PostToolUse", "Stop"] {
         if let Some(arr) = hooks_obj.get_mut(event).and_then(Value::as_array_mut) {
-            arr.retain(|item| !entry_is_citeguard(item));
+            arr.retain(|item| !entry_is_citeguard(item, bin_command));
         }
     }
 }
@@ -207,14 +207,15 @@ fn remove_citeguard_mcp(doc: &mut Map<String, Value>) -> bool {
     servers.remove(MCP_SERVER_KEY).is_some()
 }
 
-fn entry_is_citeguard(item: &Value) -> bool {
+fn entry_is_citeguard(item: &Value, bin_command: &str) -> bool {
+    let custom_marker = format!("{bin_command} hook ");
     item.get("hooks")
         .and_then(Value::as_array)
         .is_some_and(|list| {
             list.iter().any(|h| {
-                h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|cmd| cmd.contains(CITEGUARD_CMD_MARKER))
+                h.get("command").and_then(Value::as_str).is_some_and(|cmd| {
+                    cmd.contains(CITEGUARD_CMD_MARKER) || cmd.contains(&custom_marker)
+                })
             })
         })
 }
@@ -261,16 +262,62 @@ fn remove_claude_md_block(path: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     let after = end + CLAUDE_MD_END.len();
-    let combined = format!(
-        "{}{}",
-        existing[..start].trim_end(),
-        existing[after..].trim_start()
-    );
-    let final_text = if combined.trim().is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", combined.trim_end())
+    let before = existing[..start].trim_end();
+    let after_text = existing[after..].trim();
+    let final_text = match (before.is_empty(), after_text.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("{before}\n"),
+        (true, false) => format!("{after_text}\n"),
+        (false, false) => format!("{before}\n\n{after_text}\n"),
     };
     fs::write(path, final_text).map_err(|e| format!("write '{}': {e}", path.display()))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn install_and_uninstall_preserve_surrounding_claude_md_and_custom_bin_idempotently(
+            before in "[A-Za-z0-9 #_-]{1,30}",
+            after in "[A-Za-z0-9 #_-]{1,30}",
+            bin_name in "[a-z][a-z0-9_-]{1,10}"
+        ) {
+            prop_assume!(!before.trim().is_empty() && !after.trim().is_empty());
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let claude_md = root.join("CLAUDE.md");
+            let initial = format!("{}\n\n{CLAUDE_MD_BEGIN}\nold\n{CLAUDE_MD_END}\n\n{}\n", before.trim(), after.trim());
+            fs::write(&claude_md, &initial).unwrap();
+
+            let opts = InstallOptions {
+                mode: InstallMode::Enforce,
+                bin_command: format!("/opt/bin/{bin_name}"),
+                install_mcp: true,
+                update_claude_md: true,
+                uninstall: false,
+            };
+            apply_install(root, &opts).unwrap();
+            let s1 = fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+            let c1 = fs::read_to_string(&claude_md).unwrap();
+
+            apply_install(root, &opts).unwrap();
+            let s2 = fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+            let c2 = fs::read_to_string(&claude_md).unwrap();
+            prop_assert_eq!(s1, s2);
+            prop_assert_eq!(c1, c2);
+
+            apply_install(root, &InstallOptions { uninstall: true, ..opts }).unwrap();
+            let s3 = fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+            let c3 = fs::read_to_string(&claude_md).unwrap();
+            let custom_marker = format!("/opt/bin/{bin_name} hook ");
+            prop_assert!(!s3.contains(&custom_marker));
+            prop_assert_eq!(c3, format!("{}\n\n{}\n", before.trim(), after.trim()));
+        }
+    }
 }

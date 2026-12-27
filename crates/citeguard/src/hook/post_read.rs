@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use citeguard_core::{
     EvidenceKind, EvidenceRecord, WorkspaceSandbox, append_evidence, coalesce_intervals,
-    session_evidence_path, sha256_hex, split_lines,
+    count_lines, session_evidence_path, sha256_hex,
 };
 use serde_json::Value;
 
@@ -105,7 +105,7 @@ fn build_read_record(
     let raw_bytes =
         fs::read(&abs_path).map_err(|e| format!("read '{}': {e}", abs_path.display()))?;
     let sha = sha256_hex(&raw_bytes);
-    let line_count = split_lines(&String::from_utf8_lossy(&raw_bytes)).len() as i64;
+    let line_count = count_lines(&String::from_utf8_lossy(&raw_bytes)) as i64;
     if line_count == 0 {
         return Ok(None);
     }
@@ -186,7 +186,7 @@ fn build_grep_records(
             continue;
         };
         let sha = sha256_hex(&raw_bytes);
-        let line_count = split_lines(&String::from_utf8_lossy(&raw_bytes)).len() as i64;
+        let line_count = count_lines(&String::from_utf8_lossy(&raw_bytes)) as i64;
         if line_count == 0 {
             continue;
         }

@@ -7,24 +7,98 @@ use unicode_normalization::UnicodeNormalization;
 /// - Does not create a phantom trailing empty line when the file ends with `\n`.
 #[must_use]
 pub fn split_lines(text: &str) -> Vec<String> {
-    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let without_bom = strip_leading_bom(text);
     without_bom.lines().map(ToString::to_string).collect()
+}
+
+/// Count lines with exact parity to `split_lines(text).len()` without per-line heap allocation.
+#[must_use]
+pub fn count_lines(text: &str) -> usize {
+    strip_leading_bom(text).lines().count()
+}
+
+#[must_use]
+pub(crate) fn strip_leading_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Compute `(start, end)` byte ranges inside `text_without_bom` matching `str::lines()`.
+#[must_use]
+pub(crate) fn line_byte_ranges(text_without_bom: &str) -> Vec<(usize, usize)> {
+    let bytes = text_without_bom.as_bytes();
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            let end = if idx > start && bytes[idx - 1] == b'\r' {
+                idx - 1
+            } else {
+                idx
+            };
+            ranges.push((start, end));
+            start = idx + 1;
+        }
+    }
+    if start < bytes.len() {
+        ranges.push((start, bytes.len()));
+    }
+    ranges
+}
+
+#[inline]
+const fn is_unicode_ascii_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r')
 }
 
 /// Canonicalize quote or source span text for Layer-3 verbatim comparison:
 /// strip UTF-8 BOM -> Unicode NFC -> smart-quote ASCII normalization -> whitespace collapse -> trim.
 #[must_use]
 pub fn normalize_quote(text: &str) -> String {
-    let translated: String = text
-        .nfc()
-        .filter(|&ch| ch != '\u{feff}')
-        .map(|ch| match ch {
-            '\u{201c}' | '\u{201d}' => '"',
-            '\u{2018}' | '\u{2019}' => '\'',
-            other => other,
-        })
-        .collect();
-    translated.split_whitespace().collect::<Vec<_>>().join(" ")
+    if text.is_ascii() {
+        let mut out = String::with_capacity(text.len());
+        let mut pending_space = false;
+        for &b in text.as_bytes() {
+            if is_unicode_ascii_whitespace(b) {
+                if !out.is_empty() {
+                    pending_space = true;
+                }
+            } else {
+                if pending_space {
+                    out.push(' ');
+                    pending_space = false;
+                }
+                out.push(b as char);
+            }
+        }
+        return out;
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.nfc() {
+        if ch == '\u{feff}' {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(match ch {
+                '\u{201c}' | '\u{201d}' => '"',
+                '\u{2018}' | '\u{2019}' => '\'',
+                other => other,
+            });
+        }
+    }
+    out
 }
 
 #[must_use]
@@ -72,16 +146,55 @@ mod tests {
         use super::*;
         use proptest::prelude::*;
 
+        fn reference_normalize_quote(text: &str) -> String {
+            let translated: String = text
+                .nfc()
+                .filter(|&ch| ch != '\u{feff}')
+                .map(|ch| match ch {
+                    '\u{201c}' | '\u{201d}' => '"',
+                    '\u{2018}' | '\u{2019}' => '\'',
+                    other => other,
+                })
+                .collect();
+            translated.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        #[test]
+        fn ascii_whitespace_predicate_matches_char_is_whitespace_for_all_128_ascii_bytes() {
+            for b in 0u8..=127u8 {
+                assert_eq!(
+                    is_unicode_ascii_whitespace(b),
+                    (b as char).is_whitespace(),
+                    "mismatch at ASCII byte 0x{b:02x}"
+                );
+            }
+        }
+
         proptest! {
             #[test]
-            fn normalize_quote_is_idempotent_and_clean(s in ".*") {
+            fn normalize_quote_is_idempotent_clean_and_matches_reference(s in ".*") {
                 let n1 = normalize_quote(&s);
                 let n2 = normalize_quote(&n1);
+                let ref_n = reference_normalize_quote(&s);
                 let has_bom = n1.contains('\u{feff}');
+                prop_assert_eq!(&n1, &ref_n);
                 prop_assert_eq!(&n1, &n2);
                 prop_assert!(!has_bom);
                 prop_assert!(!n1.contains("  "));
                 prop_assert_eq!(n1.trim(), n1.as_str());
+            }
+
+            #[test]
+            fn count_lines_and_line_byte_ranges_match_split_lines_exactly(s in ".*") {
+                let lines = split_lines(&s);
+                prop_assert_eq!(count_lines(&s), lines.len());
+
+                let no_bom = strip_leading_bom(&s);
+                let ranges = line_byte_ranges(no_bom);
+                prop_assert_eq!(ranges.len(), lines.len());
+                for ((start, end), expected_line) in ranges.iter().zip(lines.iter()) {
+                    prop_assert_eq!(&no_bom[*start..*end], expected_line.as_str());
+                }
             }
 
             #[test]

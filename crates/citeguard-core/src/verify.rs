@@ -20,68 +20,118 @@ use crate::model::{
 };
 use crate::parse::parse_markdown;
 use crate::sandbox::WorkspaceSandbox;
-use crate::text::{normalize_quote, sha256_hex, split_lines};
+use crate::text::{line_byte_ranges, normalize_quote, sha256_hex};
 
 pub const REPAIR_FEEDBACK_PREFIX: &str = "Citation verification FAILED (citeguard";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CitationVerifier;
 
-struct ReadSpan {
-    sha256: String,
-    start_line: i64,
-    end_line: i64,
-}
-
 struct EvidenceIndex {
-    reads_by_path: HashMap<String, Vec<ReadSpan>>,
-    read_hashes_by_path: HashMap<String, HashSet<String>>,
+    all_intervals_by_path: HashMap<String, Vec<(i64, i64)>>,
+    intervals_by_path_sha: HashMap<String, HashMap<String, Vec<(i64, i64)>>>,
+    any_sha_intervals_by_path: HashMap<String, Vec<(i64, i64)>>,
+    read_hashes_after_last_mutate: HashMap<String, HashSet<String>>,
+    ever_hashed_read_paths: HashSet<String>,
+    mutated_after_read_paths: HashSet<String>,
     mutated_paths: HashSet<String>,
 }
 
 impl EvidenceIndex {
     fn from_records(evidence: &[EvidenceRecord]) -> Self {
-        let mut reads_by_path: HashMap<String, Vec<ReadSpan>> = HashMap::new();
-        let mut read_hashes_by_path: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut raw_all_by_path: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        let mut raw_by_path_sha: HashMap<(String, String), Vec<(i64, i64)>> = HashMap::new();
+        let mut raw_empty_sha_by_path: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        let mut read_hashes_after_last_mutate: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut ever_hashed_read_paths: HashSet<String> = HashSet::new();
+        let mut mutated_after_read_paths: HashSet<String> = HashSet::new();
         let mut mutated_paths: HashSet<String> = HashSet::new();
 
         for ev in evidence {
             match ev.kind {
                 EvidenceKind::Read => {
-                    reads_by_path
+                    let span = (ev.start_line, ev.end_line);
+                    raw_all_by_path
                         .entry(ev.source_path.clone())
                         .or_default()
-                        .push(ReadSpan {
-                            sha256: ev.file_sha256.clone(),
-                            start_line: ev.start_line,
-                            end_line: ev.end_line,
-                        });
-                    if !ev.file_sha256.is_empty() {
-                        read_hashes_by_path
+                        .push(span);
+                    if ev.file_sha256.is_empty() {
+                        raw_empty_sha_by_path
+                            .entry(ev.source_path.clone())
+                            .or_default()
+                            .push(span);
+                    } else {
+                        raw_by_path_sha
+                            .entry((ev.source_path.clone(), ev.file_sha256.clone()))
+                            .or_default()
+                            .push(span);
+                        ever_hashed_read_paths.insert(ev.source_path.clone());
+                        read_hashes_after_last_mutate
                             .entry(ev.source_path.clone())
                             .or_default()
                             .insert(ev.file_sha256.clone());
+                        mutated_after_read_paths.remove(&ev.source_path);
                     }
                 }
                 EvidenceKind::Mutate => {
                     mutated_paths.insert(ev.source_path.clone());
+                    if raw_all_by_path.contains_key(&ev.source_path) {
+                        mutated_after_read_paths.insert(ev.source_path.clone());
+                        if let Some(shas) = read_hashes_after_last_mutate.get_mut(&ev.source_path) {
+                            shas.clear();
+                        }
+                    }
                 }
             }
         }
 
+        let all_intervals_by_path: HashMap<String, Vec<(i64, i64)>> = raw_all_by_path
+            .into_iter()
+            .map(|(p, spans)| (p, coalesce_intervals(&spans)))
+            .collect();
+
+        let mut intervals_by_path_sha: HashMap<String, HashMap<String, Vec<(i64, i64)>>> =
+            HashMap::new();
+        for ((p, sha), mut spans) in raw_by_path_sha {
+            if let Some(empty_spans) = raw_empty_sha_by_path.get(&p) {
+                spans.extend_from_slice(empty_spans);
+            }
+            intervals_by_path_sha
+                .entry(p)
+                .or_default()
+                .insert(sha, coalesce_intervals(&spans));
+        }
+
+        let any_sha_intervals_by_path: HashMap<String, Vec<(i64, i64)>> = raw_empty_sha_by_path
+            .into_iter()
+            .map(|(p, spans)| (p, coalesce_intervals(&spans)))
+            .collect();
+
         Self {
-            reads_by_path,
-            read_hashes_by_path,
+            all_intervals_by_path,
+            intervals_by_path_sha,
+            any_sha_intervals_by_path,
+            read_hashes_after_last_mutate,
+            ever_hashed_read_paths,
+            mutated_after_read_paths,
             mutated_paths,
         }
     }
 
     fn has_read_evidence(&self) -> bool {
-        !self.reads_by_path.is_empty()
+        !self.all_intervals_by_path.is_empty()
+    }
+
+    fn needs_sha256(&self, canon_rel: &str) -> bool {
+        self.ever_hashed_read_paths.contains(canon_rel)
+            || self.mutated_after_read_paths.contains(canon_rel)
     }
 
     fn is_mutated_since_read(&self, canon_rel: &str, current_sha: &str) -> bool {
-        self.read_hashes_by_path
+        if self.mutated_after_read_paths.contains(canon_rel) {
+            return true;
+        }
+        self.read_hashes_after_last_mutate
             .get(canon_rel)
             .is_some_and(|shas| !shas.is_empty() && !shas.contains(current_sha))
     }
@@ -95,39 +145,121 @@ impl EvidenceIndex {
         canon_rel: &str,
         current_sha: &str,
         mutated_since_read: bool,
-    ) -> Option<Vec<(i64, i64)>> {
-        let records = self.reads_by_path.get(canon_rel)?;
-        let matching_spans: Vec<(i64, i64)> = if mutated_since_read {
-            records.iter().map(|r| (r.start_line, r.end_line)).collect()
-        } else {
-            records
-                .iter()
-                .filter(|r| r.sha256.is_empty() || r.sha256 == current_sha)
-                .map(|r| (r.start_line, r.end_line))
-                .collect()
-        };
-        Some(coalesce_intervals(&matching_spans))
+    ) -> Option<&[(i64, i64)]> {
+        if !self.all_intervals_by_path.contains_key(canon_rel) {
+            return None;
+        }
+        if mutated_since_read {
+            return self.all_intervals_by_path.get(canon_rel).map(Vec::as_slice);
+        }
+        if let Some(exact) = self
+            .intervals_by_path_sha
+            .get(canon_rel)
+            .and_then(|by_sha| by_sha.get(current_sha))
+        {
+            return Some(exact.as_slice());
+        }
+        if let Some(empty_sha) = self.any_sha_intervals_by_path.get(canon_rel) {
+            return Some(empty_sha.as_slice());
+        }
+        Some(&[])
     }
 }
 
+fn intervals_cover_span(intervals: &[(i64, i64)], start: i64, end: i64) -> bool {
+    let idx = intervals.partition_point(|&(s, _)| s <= start);
+    idx > 0 && intervals[idx - 1].1 >= end
+}
+
 struct CachedSourceFile {
-    sha256: String,
-    lines: Vec<String>,
+    sha256: Option<String>,
+    text: String,
+    bom_offset: usize,
+    line_ranges: Vec<(usize, usize)>,
+}
+
+impl CachedSourceFile {
+    fn line_count(&self) -> usize {
+        self.line_ranges.len()
+    }
+
+    fn text_no_bom(&self) -> &str {
+        &self.text[self.bom_offset..]
+    }
+
+    fn span_slice(&self, start_line: i64, end_line: i64) -> &str {
+        let start_byte = self.line_ranges[(start_line - 1) as usize].0;
+        let end_byte = self.line_ranges[(end_line - 1) as usize].1;
+        &self.text_no_bom()[start_byte..end_byte]
+    }
 }
 
 #[derive(Default)]
 struct SourceFileCache {
     by_canon_rel: HashMap<String, CachedSourceFile>,
+    resolved_rel_by_raw: HashMap<String, Result<String, String>>,
 }
 
 impl SourceFileCache {
-    fn get_or_load(&mut self, resolved: &Path, canon_rel: &str) -> Option<&CachedSourceFile> {
+    fn resolve_and_load(
+        &mut self,
+        sandbox: &WorkspaceSandbox,
+        raw_path: &str,
+        evidence_index: &EvidenceIndex,
+    ) -> Result<String, String> {
+        if let Some(cached) = self.resolved_rel_by_raw.get(raw_path) {
+            return cached.clone();
+        }
+
+        let outcome = (|| -> Result<String, String> {
+            let resolved = sandbox
+                .resolve_relative_path(raw_path)
+                .map_err(|e| e.to_string())?;
+            if !resolved.is_file() {
+                return Err(format!("Source file '{raw_path}' does not exist."));
+            }
+            let canon_rel = sandbox
+                .to_relative_posix(&resolved)
+                .unwrap_or_else(|_| raw_path.to_string());
+            let need_sha256 = evidence_index.needs_sha256(&canon_rel);
+            self.get_or_load(&resolved, &canon_rel, need_sha256)
+                .ok_or_else(|| format!("Unable to read source file '{canon_rel}'."))?;
+            Ok(canon_rel)
+        })();
+
+        self.resolved_rel_by_raw
+            .insert(raw_path.to_string(), outcome.clone());
+        outcome
+    }
+
+    fn get_or_load(
+        &mut self,
+        resolved: &Path,
+        canon_rel: &str,
+        need_sha256: bool,
+    ) -> Option<&CachedSourceFile> {
         if !self.by_canon_rel.contains_key(canon_rel) {
             let raw_bytes = fs::read(resolved).ok()?;
-            let sha256 = sha256_hex(&raw_bytes);
-            let lines = split_lines(&String::from_utf8_lossy(&raw_bytes));
-            self.by_canon_rel
-                .insert(canon_rel.to_string(), CachedSourceFile { sha256, lines });
+            let sha256 = need_sha256.then(|| sha256_hex(&raw_bytes));
+            let text = match String::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            };
+            let bom_offset = if text.starts_with('\u{feff}') {
+                '\u{feff}'.len_utf8()
+            } else {
+                0
+            };
+            let line_ranges = line_byte_ranges(&text[bom_offset..]);
+            self.by_canon_rel.insert(
+                canon_rel.to_string(),
+                CachedSourceFile {
+                    sha256,
+                    text,
+                    bom_offset,
+                    line_ranges,
+                },
+            );
         }
         self.by_canon_rel.get(canon_rel)
     }
@@ -207,7 +339,10 @@ impl<'a> VerifyRun<'a> {
             return false;
         };
 
-        let current_sha = self.source_cache.by_canon_rel[&canon_rel].sha256.clone();
+        let current_sha = self.source_cache.by_canon_rel[&canon_rel]
+            .sha256
+            .clone()
+            .unwrap_or_default();
         let mutated_since_read = self
             .evidence_index
             .is_mutated_since_read(&canon_rel, &current_sha);
@@ -270,55 +405,24 @@ impl<'a> VerifyRun<'a> {
     }
 
     fn resolve_and_load_source(&mut self, c_idx: usize, citation: &Citation) -> Option<String> {
-        let resolved = match self.sandbox.resolve_relative_path(&citation.source_path) {
-            Ok(path) => path,
-            Err(exc) => {
+        match self.source_cache.resolve_and_load(
+            self.sandbox,
+            &citation.source_path,
+            &self.evidence_index,
+        ) {
+            Ok(canon_rel) => Some(canon_rel),
+            Err(msg) => {
                 self.flags.anchor_passed = false;
                 self.violations.push(ValidationViolation::new(
                     ViolationCode::SourceFileMissing,
                     ViolationSeverity::Error,
                     Some(c_idx),
                     Some(citation.source_path.clone()),
-                    exc.to_string(),
+                    msg,
                 ));
-                return None;
+                None
             }
-        };
-
-        if !resolved.is_file() {
-            self.flags.anchor_passed = false;
-            self.violations.push(ValidationViolation::new(
-                ViolationCode::SourceFileMissing,
-                ViolationSeverity::Error,
-                Some(c_idx),
-                Some(citation.source_path.clone()),
-                format!("Source file '{}' does not exist.", citation.source_path),
-            ));
-            return None;
         }
-
-        let canon_rel = self
-            .sandbox
-            .to_relative_posix(&resolved)
-            .unwrap_or_else(|_| citation.source_path.clone());
-
-        if self
-            .source_cache
-            .get_or_load(&resolved, &canon_rel)
-            .is_none()
-        {
-            self.flags.anchor_passed = false;
-            self.violations.push(ValidationViolation::new(
-                ViolationCode::SourceFileMissing,
-                ViolationSeverity::Error,
-                Some(c_idx),
-                Some(canon_rel.clone()),
-                format!("Unable to read source file '{canon_rel}'."),
-            ));
-            return None;
-        }
-
-        Some(canon_rel)
     }
 
     fn check_citation_provenance(
@@ -354,10 +458,7 @@ impl<'a> VerifyRun<'a> {
                 blocked
             }
             Some(intervals) => {
-                let covered = intervals
-                    .iter()
-                    .any(|&(s, e)| s <= citation.start_line && citation.end_line <= e);
-                if covered {
+                if intervals_cover_span(intervals, citation.start_line, citation.end_line) {
                     return false;
                 }
                 let blocked = self.provenance_severity == ViolationSeverity::Error;
@@ -406,8 +507,9 @@ impl<'a> VerifyRun<'a> {
             return false;
         }
 
-        let lines = &self.source_cache.by_canon_rel[canon_rel].lines;
-        if (citation.end_line as usize) > lines.len() {
+        let source = &self.source_cache.by_canon_rel[canon_rel];
+        let line_count = source.line_count();
+        if (citation.end_line as usize) > line_count {
             self.flags.anchor_passed = false;
             self.violations.push(ValidationViolation::new(
                 ViolationCode::LineRangeOutOfBounds,
@@ -415,18 +517,15 @@ impl<'a> VerifyRun<'a> {
                 Some(c_idx),
                 Some(canon_rel.to_string()),
                 format!(
-                    "Cited end_line={} exceeds total lines ({}) in '{canon_rel}'.",
-                    citation.end_line,
-                    lines.len()
+                    "Cited end_line={} exceeds total lines ({line_count}) in '{canon_rel}'.",
+                    citation.end_line
                 ),
             ));
             return false;
         }
 
-        let start_idx = (citation.start_line - 1) as usize;
-        let end_idx = citation.end_line as usize;
-        let span_text = lines[start_idx..end_idx].join("\n");
-        let norm_span = normalize_quote(&span_text);
+        let span_text = source.span_slice(citation.start_line, citation.end_line);
+        let norm_span = normalize_quote(span_text);
 
         if (norm_quote.contains("...") && !norm_span.contains("..."))
             || (norm_quote.contains('\u{2026}') && !norm_span.contains('\u{2026}'))
@@ -464,30 +563,24 @@ impl<'a> VerifyRun<'a> {
         let mut checked = 0usize;
         for pref in plain_refs {
             checked += 1;
-            let resolved = match self.sandbox.resolve_relative_path(&pref.source_path) {
-                Ok(p) if p.is_file() => p,
-                _ => {
-                    self.violations.push(ValidationViolation::new(
-                        ViolationCode::PlainRefFileMissing,
-                        ViolationSeverity::Warning,
-                        None,
-                        Some(pref.source_path.clone()),
-                        format!(
-                            "Plain reference '{}' points to a missing or out-of-workspace file.",
-                            pref.raw
-                        ),
-                    ));
-                    continue;
-                }
-            };
-            let canon_rel = self
-                .sandbox
-                .to_relative_posix(&resolved)
-                .unwrap_or_else(|_| pref.source_path.clone());
-            let Some(source) = self.source_cache.get_or_load(&resolved, &canon_rel) else {
+            let Ok(canon_rel) = self.source_cache.resolve_and_load(
+                self.sandbox,
+                &pref.source_path,
+                &self.evidence_index,
+            ) else {
+                self.violations.push(ValidationViolation::new(
+                    ViolationCode::PlainRefFileMissing,
+                    ViolationSeverity::Warning,
+                    None,
+                    Some(pref.source_path.clone()),
+                    format!(
+                        "Plain reference '{}' points to a missing or out-of-workspace file.",
+                        pref.raw
+                    ),
+                ));
                 continue;
             };
-            let line_count = source.lines.len();
+            let line_count = self.source_cache.by_canon_rel[&canon_rel].line_count();
 
             if pref.start_line < 1
                 || pref.end_line < pref.start_line
@@ -799,5 +892,130 @@ mod tests {
         let feedback = CitationVerifier::format_repair_feedback(&v);
         assert!(feedback.contains("SOURCE_FILE_MISSING"));
         assert!(feedback.contains("ANCHOR"));
+    }
+
+    #[test]
+    fn detects_aba_revert_mutation_after_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("aba.rs");
+        let v1 = "pub fn original_implementation() -> u32 { 1 }\n";
+        fs::write(&file, v1).unwrap();
+        let sha1 = sha256_hex(v1.as_bytes());
+        let sha2 = sha256_hex(b"pub fn intermediate_edit() -> u32 { 2 }\n");
+        let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
+
+        let evidence = vec![
+            mk_evidence("aba.rs", 1, 1, &sha1),
+            EvidenceRecord {
+                ts: "2026-12-27T00:01:00Z".to_string(),
+                tool: "Edit".to_string(),
+                kind: EvidenceKind::Mutate,
+                source_path: "aba.rs".to_string(),
+                start_line: 1,
+                end_line: 1,
+                file_sha256: sha2,
+            },
+            EvidenceRecord {
+                ts: "2026-12-27T00:02:00Z".to_string(),
+                tool: "Edit".to_string(),
+                kind: EvidenceKind::Mutate,
+                source_path: "aba.rs".to_string(),
+                start_line: 1,
+                end_line: 1,
+                file_sha256: sha1,
+            },
+        ];
+
+        let md = r#"[[aba.rs#L1 | "pub fn original_implementation() -> u32 { 1 }"]]"#;
+        let verdict =
+            CitationVerifier.verify_markdown(md, &evidence, &sandbox, VerifyPolicy::default());
+        assert!(!verdict.passed());
+        assert!(
+            verdict
+                .violations
+                .iter()
+                .any(|v| v.code == ViolationCode::SourceFileMutatedSinceRead)
+        );
+    }
+
+    mod property_tests {
+        use super::*;
+        use crate::text::split_lines;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn verdict_algebra_determinism_and_provenance_monotonicity(
+                lines in prop::collection::vec("[A-Za-z0-9 _()=;]{16,32}", 1..8),
+                use_crlf in any::<bool>(),
+                with_bom in any::<bool>(),
+                cite_start in 1usize..=8,
+                cite_end in 1usize..=8,
+                read_start in 1usize..=8,
+                read_end in 1usize..=8,
+                corrupt_quote in any::<bool>()
+            ) {
+                let tmp = tempfile::tempdir().unwrap();
+                let sep = if use_crlf { "\r\n" } else { "\n" };
+                let mut content = lines.join(sep);
+                content.push_str(sep);
+                if with_bom {
+                    content.insert(0, '\u{feff}');
+                }
+                let file = tmp.path().join("mod.rs");
+                fs::write(&file, &content).unwrap();
+                let sha = sha256_hex(content.as_bytes());
+                let sandbox = WorkspaceSandbox::new(tmp.path()).unwrap();
+
+                let n_lines = lines.len();
+                let s = cite_start.min(n_lines);
+                let e = cite_end.min(n_lines).max(s);
+                let quote = if corrupt_quote {
+                    "totally fabricated non matching excerpt".to_string()
+                } else {
+                    lines[s - 1..e].join(" ")
+                };
+                let md = format!("[[mod.rs#L{s}-L{e} | \"{quote}\"]]");
+                let rs = read_start.min(n_lines) as i64;
+                let re = (read_end.min(n_lines) as i64).max(rs);
+                let evidence = vec![mk_evidence("mod.rs", rs, re, &sha)];
+
+                let warn_policy = VerifyPolicy::default();
+                let strict_policy = VerifyPolicy {
+                    provenance_mode: ProvenanceMode::EnforceWhenEvidencePresent,
+                    ..VerifyPolicy::default()
+                };
+
+                let v_warn = CitationVerifier.verify_markdown(&md, &evidence, &sandbox, warn_policy);
+                let v_warn_2 = CitationVerifier.verify_markdown(&md, &evidence, &sandbox, warn_policy);
+                let v_strict = CitationVerifier.verify_markdown(&md, &evidence, &sandbox, strict_policy);
+
+                prop_assert_eq!(&v_warn, &v_warn_2);
+                for v in [&v_warn, &v_strict] {
+                    prop_assert_eq!(v.passed(), v.error_count() == 0);
+                    prop_assert_eq!(v.all_clean(), v.error_count() == 0 && v.warning_count() == 0);
+                    prop_assert!(v.passed_citations <= v.total_citations);
+                    for vio in &v.violations {
+                        prop_assert_eq!(vio.layer, vio.code.layer());
+                    }
+                }
+                if v_strict.passed() {
+                    prop_assert!(v_warn.passed());
+                }
+                if !corrupt_quote
+                    && normalize_quote(&quote).chars().count()
+                        >= warn_policy.min_normalized_quote_chars
+                {
+                    prop_assert!(
+                        v_warn.passed(),
+                        "expected valid verbatim quote to pass warn policy: {:?}",
+                        v_warn.violations
+                    );
+                    let ref_lines = split_lines(&content);
+                    let ref_norm = normalize_quote(&ref_lines[s - 1..e].join("\n"));
+                    prop_assert!(ref_norm.contains(&normalize_quote(&quote)));
+                }
+            }
+        }
     }
 }
