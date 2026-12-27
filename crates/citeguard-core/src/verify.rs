@@ -1002,8 +1002,15 @@ mod tests {
                 if v_strict.passed() {
                     prop_assert!(v_warn.passed());
                 }
-                if !corrupt_quote {
-                    prop_assert!(v_warn.passed(), "expected valid verbatim quote to pass warn policy: {:?}", v_warn.violations);
+                if !corrupt_quote
+                    && normalize_quote(&quote).chars().count()
+                        >= warn_policy.min_normalized_quote_chars
+                {
+                    prop_assert!(
+                        v_warn.passed(),
+                        "expected valid verbatim quote to pass warn policy: {:?}",
+                        v_warn.violations
+                    );
                     let ref_lines = split_lines(&content);
                     let ref_norm = normalize_quote(&ref_lines[s - 1..e].join("\n"));
                     prop_assert!(ref_norm.contains(&normalize_quote(&quote)));
